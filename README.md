@@ -8,23 +8,40 @@ Reproducible setup script for fresh Debian (12/13+) and Ubuntu (22.04/24.04+) VP
 
 - [`index.html`](./index.html) — Showcase landing page and interactive CLI command builder hosted on Cloudflare Pages (`https://vps-bootstrap.pages.dev`).
 - [`vps-setup.sh`](./vps-setup.sh) — Main interactive/configurable provisioning script (runs on the VPS as `root` or via `sudo`; `--dry-run` can also run unprivileged).
+- [`preset/`](./preset) — Ready-to-use presets fetched dynamically via `--preset` (e.g. [`recommended.conf`](./preset/recommended.conf)).
 - [`lang/`](./lang) — Optional localization packs (loaded from local `./lang/` when alongside `vps-setup.sh` or fetched dynamically from `LANG_BASE_URL`, e.g. [`zh-cn.lang`](./lang/zh-cn.lang)); defaults to built-in English.
 - [`vps.conf.example`](./vps.conf.example) — Template configuration file for repeatable runs.
 - [`deploy-vps.ps1`](./deploy-vps.ps1) — Windows PowerShell helper that normalizes line endings, uploads `vps-setup.sh` (and optional config), executes it over `ssh -t` (supporting interactive prompts, `-NonInteractive`, `-DryRun`, `-Port`, `-ExtraArgs`, etc.), and cleans up local and remote temporary files on exit.
 
 ## Quick Start
 
-Run from a fresh VPS with `root`:
+Run from a fresh VPS as `root`:
 
 (Cloudflare)
 ```bash
 bash <(curl -fsSL 'https://vps-bootstrap.pages.dev/vps-setup.sh')
 ```
 
+(Cloudflare + `recommended` preset — enables recommended hardening/tuning and IP timezone detection, only prompts for admin password and a missing SSH key)
+```bash
+bash <(curl -fsSL 'https://vps-bootstrap.pages.dev/vps-setup.sh') --preset recommended
+```
+
 (GitHub raw)
 ```bash
 bash <(curl -fsSL 'https://raw.githubusercontent.com/SodaWithoutSparkles/vps-bootstrap/refs/heads/main/vps-setup.sh')
 ```
+
+If you are logged in as a non-root `sudo` user (or want to review the script first), download with `-fsSLO` and run with `sudo`:
+
+```bash
+curl -fsSLO 'https://vps-bootstrap.pages.dev/vps-setup.sh'
+sudo bash vps-setup.sh
+```
+
+> [!TIP]
+> - Keep `-fsSL` / `-fsSLO` on `curl`: `-L` follows HTTP/CDN redirects (important for custom mirrors or `http://` → `https://`), `-f` fails cleanly instead of feeding an HTML error page into `bash`, `-sS` suppresses progress meters that interfere with interactive prompts while still showing errors, and `-O` saves `vps-setup.sh` locally.
+> - Avoid `sudo bash <(curl ...)`: `sudo` closes `/dev/fd/*` file descriptors before invoking `bash` on most Linux distributions, so use `curl -fsSLO` + `sudo bash vps-setup.sh` when not logged in as `root`.
 
 ## Quick Start (From Windows)
 
@@ -77,7 +94,7 @@ sudo bash vps-setup.sh \
   --firewall nftables-keep \
   --swap 2G \
   --timezone America/Los_Angeles \
-  --upgrade-tz Asia/Tokyo \
+  --upgrade-tz Asia/Singapore \
   --upgrade-start 04:00 \
   --reboot-time 05:30
 ```
@@ -97,10 +114,11 @@ Run `bash vps-setup.sh --help` for all supported flags.
   - `none`: Skips firewall setup.
 - **Fail2ban**: Enabled by default for SSH (`backend = systemd`, configurable `bantime`/`findtime`/`maxretry`, automatically sets `nftables[type=multiport]` banaction for `nftables-setup` and `nftables-keep`; disable via `--no-fail2ban`).
 - **Common CLI tools**: Installs `curl`, `wget`, `nano`, `vim`, `tmux`, `htop`, `git`, `unzip`, `ca-certificates`, `jq`, `rsync`, and `lsof` by default (customizable via `--tools` or `--no-common-tools`), plus automatically installs `fastfetch` when available in APT or falls back to `neofetch` (`--no-fetch-tool` to skip).
-- **Unattended upgrades & window conversion**: Supports all origins (`origin=*`), automatic cleanup, automatic reboot, and converting a reference maintenance window (default `04:00`–`05:30` `Asia/Tokyo` / UTC+9) into the server's local timezone (default `America/Los_Angeles`).
+- **Unattended upgrades & window conversion**: Supports all origins (`origin=*`), automatic cleanup, automatic reboot, and converting a reference maintenance window (default `04:00`–`05:30` `Asia/Singapore` / UTC+8) into the server's local timezone (default `America/Los_Angeles`).
 - **System tuning**:
   - **Network**: TCP BBR with `fq_codel` by default (switchable to `fq` via `--qdisc fq`) and RAM-tiered TCP buffers (`256M`, `512M`, `1G`, `2G+` tiers) written to `/etc/sysctl.d/99-zzz-network-tuning.conf` so cloud provider sysctls don't overwrite them.
   - **Memory & Swap**: Idempotent disk swap sizing (`--swap 2G`, skipped safely in containers) and Fedora-style compressed RAM swap via `systemd-zram-generator` (with `zram-tools` fallback), defaulting to `lz4` and `min(ram * 1.0, 4096)` (`--zram auto|true|false`, `--zram-fraction 1.0`, `--zram-max 4G`). `vm.swappiness` defaults to `auto` (`60` + `vm.page-cluster=0` when zram is active; `10` when zram is inactive).
   - **Log & disk protection**: Caps `systemd-journald` (`SystemMaxUse=50M`, `SystemMaxFileSize=10M`, `RuntimeMaxUse=20M`), enables `logrotate` compression and `maxsize 10M` on `btmp`/`wtmp`, and caps APT download cache size (`APT::Periodic::MaxSize` when unattended upgrades are enabled, plus `apt-get clean`).
   - **Time & NTP**: Preserves active `chrony` (e.g. on Oracle Cloud) or enables `systemd-timesyncd` on bare/KVM systems while respecting container host-managed clocks.
+- **Presets (`--preset`, `--preset-base-url`)**: Load curated defaults from [`preset/`](./preset) (local `./preset/` when present, `https://vps-bootstrap.pages.dev/preset/` primary, or GitHub Raw fallback), a file path, or a URL—overridable by `--config` and CLI flags. For security, preset files reject password entries (`ADMIN_PASSWORD`, `DEPLOY_PASSWORD`), while local `--config` files continue to accept them. For example, `--preset recommended` ([`recommended.conf`](./preset/recommended.conf)) enables all recommended hardening, tools, BBR, zram, swap, log limits, and online IP timezone detection while only prompting for the admin user's password and (if none is found) an SSH public key.
 - **Localization (`--lang`, `--lang-base-url`)**: Prompts to choose a language interactively (defaulting to built-in English `en`) and defaults to `en` in `--non-interactive` mode. Selecting another language (e.g. `--lang zh-cn`) loads `<lang>.lang` from a local `./lang/` directory beside `vps-setup.sh` when using the default `LANG_BASE_URL`, or fetches `<LANG_BASE_URL>/<lang>.lang` from `https://vps-bootstrap.pages.dev/lang/` (falling back to GitHub Raw if unavailable) and parses it safely without shell execution, falling back to English if unavailable. Override `LANG_BASE_URL` for GitHub mirrors, custom CDNs, or a local directory.

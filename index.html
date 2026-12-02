@@ -428,6 +428,132 @@
       margin-top: 0.28rem;
       min-height: 1em;
     }
+    .field-hint {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+      font-size: 0.75rem;
+      color: var(--text-dim);
+      margin-top: 0.28rem;
+      min-height: 1.2em;
+    }
+    .mini-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--accent);
+      font: inherit;
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.12rem 0.45rem;
+      border-radius: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .mini-btn:hover { border-color: var(--border-strong); }
+    .window-preview {
+      background: rgba(8, 12, 18, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 0.62rem 0.9rem;
+      font-size: 0.83rem;
+      color: var(--text-muted);
+      margin-bottom: 0.9rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.4rem 0.75rem;
+    }
+    .window-preview code {
+      color: var(--accent-2);
+      font-size: 0.82rem;
+    }
+    .builder-hint {
+      margin-top: 0.72rem;
+      font-size: 0.8rem;
+      color: var(--text-dim);
+      line-height: 1.5;
+    }
+    .builder-hint code,
+    .term-hint code {
+      color: #cbd5e1;
+      font-size: 0.78rem;
+    }
+    .term-hint {
+      margin-top: 0.65rem;
+      padding-top: 0.55rem;
+      border-top: 1px dashed rgba(148, 163, 184, 0.18);
+      font-size: 0.77rem;
+      color: var(--text-dim);
+      line-height: 1.48;
+    }
+
+    /* Presets */
+    .preset-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.35rem;
+      box-shadow: var(--shadow);
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 1.35rem;
+      align-items: start;
+    }
+    .preset-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.55rem;
+      margin-bottom: 0.6rem;
+    }
+    .preset-head h3 {
+      margin: 0;
+      font-size: 1.12rem;
+    }
+    .preset-list {
+      margin: 0.75rem 0 0;
+      padding-left: 1.15rem;
+      color: var(--text-muted);
+      font-size: 0.89rem;
+      display: grid;
+      gap: 0.35rem;
+    }
+    .preset-list code {
+      color: #cbd5e1;
+      font-size: 0.82em;
+      background: rgba(8, 12, 18, 0.75);
+      padding: 0.08rem 0.3rem;
+      border-radius: 4px;
+    }
+    .preset-box {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem;
+    }
+    .preset-box pre {
+      margin: 0 0 0.85rem;
+      font-size: 0.84rem;
+      white-space: pre-wrap;
+      word-break: break-all;
+      color: #f1f5f9;
+    }
+    .preset-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.55rem;
+    }
+    .preset-sec-note {
+      margin-top: 0.75rem;
+      font-size: 0.78rem;
+      color: var(--text-dim);
+      line-height: 1.45;
+    }
+    .preset-sec-note code {
+      color: #cbd5e1;
+      font-size: 0.76rem;
+    }
     .toggles-row {
       display: flex;
       flex-wrap: wrap;
@@ -565,7 +691,7 @@
       .pipeline { grid-template-columns: repeat(3, 1fr); }
       .grid-3 { grid-template-columns: repeat(2, 1fr); }
       .builder-grid { grid-template-columns: repeat(2, 1fr); }
-      .split-2 { grid-template-columns: 1fr; }
+      .split-2, .preset-card { grid-template-columns: 1fr; }
     }
     @media (max-width: 640px) {
       .nav { display: none; }
@@ -585,6 +711,7 @@
       <nav class="nav" aria-label="Primary">
         <a href="#pipeline" data-i18n="nav_pipeline">Pipeline</a>
         <a href="#features" data-i18n="nav_features">Features</a>
+        <a href="#presets" data-i18n="nav_presets">Presets</a>
         <a href="#builder" data-i18n="nav_builder">Command Builder</a>
         <a href="#reference" data-i18n="nav_files">Files &amp; Tuning</a>
       </nav>
@@ -617,7 +744,7 @@
         <div class="hero-cta">
           <a class="btn btn-primary" href="#builder" data-i18n="cta_builder">Customize Command</a>
           <a class="btn" href="./vps-setup.sh" data-i18n="cta_script">View vps-setup.sh</a>
-          <a class="btn" href="https://github.com/SodaWithoutSparkles/vps-bootstrap/blob/main/README.md" target="_blank" rel="noopener noreferrer" data-i18n="cta_docs">Read Docs</a>
+          <a class="btn" id="ctaDocsBtn" href="https://github.com/SodaWithoutSparkles/vps-bootstrap/blob/main/README.md" target="_blank" rel="noopener noreferrer" data-i18n="cta_docs">Read Docs</a>
         </div>
       </div>
 
@@ -625,8 +752,9 @@
         <div class="term-head">
           <div class="term-tabs" role="tablist">
             <button type="button" class="tab-btn active" data-tab="cloudflare">Cloudflare</button>
+            <button type="button" class="tab-btn" data-tab="preset" data-i18n="tab_preset">Preset</button>
             <button type="button" class="tab-btn" data-tab="github">GitHub Raw</button>
-            <button type="button" class="tab-btn" data-tab="inspect" data-i18n="tab_inspect">Download</button>
+            <button type="button" class="tab-btn" data-tab="inspect" data-i18n="tab_inspect">Download &amp; sudo</button>
             <button type="button" class="tab-btn" data-tab="windows">Windows</button>
           </div>
           <button type="button" class="copy-btn" id="heroCopyBtn" data-i18n="btn_copy">Copy</button>
@@ -634,10 +762,14 @@
         <div class="term-body">
           <div class="term-note" id="heroTabNote" data-i18n="note_cloudflare">Run as root on a fresh Debian/Ubuntu VPS (interactive prompts + Cloudflare-hosted lang packs):</div>
           <pre class="code-line"><span class="prompt-sigil">$ </span><code id="heroCmd">bash &lt;(curl -fsSL 'https://vps-bootstrap.pages.dev/vps-setup.sh')</code></pre>
+          <div class="term-hint" id="heroCurlHint" data-i18n="hero_curl_hint">
+            Tip: Keep <code>-fsSL</code> so <code>curl</code> follows HTTP redirects (<code>-L</code>) and fails on HTTP errors (<code>-f</code>). Non-root <code>sudo</code> users should use <code>curl -fsSLO</code> + <code>sudo bash vps-setup.sh</code> (since <code>sudo</code> closes <code>/dev/fd/*</code>).
+          </div>
         </div>
         <div class="term-foot">
           <span data-i18n="foot_endpoints">Direct assets:</span>
           <a href="./vps-setup.sh">vps-setup.sh</a>
+          <a href="./preset/recommended.conf">preset/recommended.conf</a>
           <a href="./vps.conf.example">vps.conf.example</a>
           <a href="./deploy-vps.ps1">deploy-vps.ps1</a>
           <a href="./lang/zh-cn.lang">lang/zh-cn.lang</a>
@@ -689,7 +821,7 @@
         <article class="card">
           <span class="card-tag">Maintenance</span>
           <h3 data-i18n="f3_title">Timezone-Converted Upgrades</h3>
-          <p data-i18n="f3_desc">Configures <code>unattended-upgrades</code> (<code>origin=*</code>, unused kernel cleanup, auto-reboot) and converts your reference window (e.g. <code>04:00</code>–<code>05:30 Asia/Tokyo</code>) into server local time with pre-run DST adjustment.</p>
+          <p data-i18n="f3_desc">Configures <code>unattended-upgrades</code> (<code>origin=*</code>, unused kernel cleanup, auto-reboot) and converts your reference window (default <code>04:00</code>–<code>05:30 Asia/Singapore</code>) into server local time with pre-run DST adjustment.</p>
         </article>
         <article class="card">
           <span class="card-tag">Network</span>
@@ -709,6 +841,45 @@
       </div>
     </section>
 
+    <section id="presets">
+      <div class="sec-head">
+        <div>
+          <h2 data-i18n="sec_presets_title">Presets (<code>preset/</code>)</h2>
+          <p class="sec-sub" data-i18n="sec_presets_sub">Fetch curated defaults dynamically with <code>--preset &lt;name&gt;</code> (Cloudflare Pages primary, GitHub Raw fallback) and override any flag via <code>--config</code> or CLI.</p>
+        </div>
+      </div>
+      <div class="preset-card">
+        <div>
+          <div class="preset-head">
+            <span class="card-tag" style="margin-bottom: 0;">--preset recommended</span>
+            <h3 data-i18n="preset_rec_title">Recommended Hardened Preset</h3>
+          </div>
+          <p style="margin: 0; color: var(--text-muted); font-size: 0.92rem;" data-i18n="preset_rec_desc">
+            Answers "yes" to all recommended hardening, package, tuning, and maintenance options without stepping through 20+ prompts—leaving only the three essential per-server decisions interactive or online:
+          </p>
+          <ul class="preset-list">
+            <li data-i18n="preset_li_1"><strong>Admin password prompt</strong>: Prompts to set or skip the admin user's login password (unless supplied via <code>--password-file</code> or <code>--config</code>).</li>
+            <li data-i18n="preset_li_2"><strong>SSH key fallback prompt</strong>: Automatically uses keys from <code>SUDO_USER</code> or <code>/root/.ssh/authorized_keys</code>, and only prompts you to paste one if none is found.</li>
+            <li data-i18n="preset_li_3"><strong>Online IP timezone</strong>: Enables <code>AUTO_TIMEZONE="true"</code> (<code>api.ipapi.is</code> / <code>ip-api.com</code>) automatically with fallback to <code>America/Los_Angeles</code>.</li>
+            <li data-i18n="preset_li_4"><strong>Full stack enabled</strong>: <code>NOPASSWD</code> sudo, <code>deploy</code> user, key-only SSH, <code>ufw</code> + <code>fail2ban</code>, <code>apt</code> upgrade + tools, <code>unattended-upgrades</code> (<code>04:00</code>–<code>05:30 Asia/Singapore</code>), BBR <code>fq_codel</code>, <code>2G</code> swap + <code>auto</code> zram, and <code>50M</code> journald caps.</li>
+          </ul>
+        </div>
+        <div>
+          <div class="preset-box">
+            <pre id="presetRecCmd">bash &lt;(curl -fsSL 'https://vps-bootstrap.pages.dev/vps-setup.sh') --preset recommended</pre>
+            <div class="preset-actions">
+              <button type="button" class="btn btn-primary" id="presetCopyBtn" data-i18n="btn_copy_cmd">Copy Command</button>
+              <button type="button" class="btn" id="applyPresetBtn" data-i18n="btn_load_builder">Load in Builder</button>
+              <a class="btn" href="./preset/recommended.conf" data-i18n="btn_view_preset">View .conf</a>
+            </div>
+            <div class="preset-sec-note" data-i18n="preset_sec_note">
+              Security: Presets strictly reject password keys (<code>ADMIN_PASSWORD</code>, <code>DEPLOY_PASSWORD</code>). Use a local <code>--config</code> file or <code>--password-file</code> for preset-free secrets.
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="builder">
       <div class="sec-head">
         <div>
@@ -719,10 +890,18 @@
       <div class="builder-wrap">
         <div class="builder-grid">
           <div class="field">
+            <label for="bPreset" data-i18n="lbl_preset">Preset (--preset)</label>
+            <select id="bPreset">
+              <option value="" selected data-i18n="opt_preset_none">None (custom)</option>
+              <option value="recommended" data-i18n="opt_preset_rec">recommended (preset/recommended.conf)</option>
+            </select>
+          </div>
+          <div class="field">
             <label for="bSource" data-i18n="lbl_source">Execution Source</label>
             <select id="bSource">
-              <option value="cloudflare" selected>Cloudflare (vps-bootstrap.pages.dev)</option>
-              <option value="github">GitHub Raw</option>
+              <option value="cloudflare" selected>Cloudflare (root: bash &lt;(curl -fsSL))</option>
+              <option value="cloudflare_sudo" data-i18n="opt_cf_sudo">Cloudflare (non-root: curl -fsSLO + sudo)</option>
+              <option value="github">GitHub Raw (root: bash &lt;(curl -fsSL))</option>
               <option value="local" data-i18n="opt_local">Local file (sudo bash vps-setup.sh)</option>
             </select>
           </div>
@@ -785,16 +964,44 @@
             </select>
           </div>
           <div class="field">
-            <label for="bTz" data-i18n="lbl_tz">Timezone</label>
+            <label for="bTz" data-i18n="lbl_tz">Server Timezone (--timezone)</label>
             <select id="bTz">
               <option value="" selected data-i18n="opt_tz_default">Prompt / America/Los_Angeles</option>
               <option value="auto" data-i18n="opt_tz_auto">Auto-detect via IP (--auto-timezone)</option>
-              <option value="UTC">UTC (--timezone UTC)</option>
+              <option value="UTC">UTC</option>
+              <option value="Asia/Singapore">Asia/Singapore</option>
               <option value="Asia/Shanghai">Asia/Shanghai</option>
               <option value="Asia/Tokyo">Asia/Tokyo</option>
               <option value="America/New_York">America/New_York</option>
               <option value="Europe/London">Europe/London</option>
             </select>
+          </div>
+          <div class="field">
+            <label for="bUpgradeTz" data-i18n="lbl_upgrade_tz">Operator Ref TZ (--upgrade-tz)</label>
+            <select id="bUpgradeTz">
+              <option value="Asia/Singapore" selected data-i18n="opt_upgrade_sg">Asia/Singapore (UTC+8, default)</option>
+              <option value="local" data-i18n="opt_upgrade_local">local (Server timezone)</option>
+              <option value="UTC">UTC</option>
+              <option value="Asia/Shanghai">Asia/Shanghai</option>
+              <option value="Asia/Tokyo">Asia/Tokyo</option>
+              <option value="America/Los_Angeles">America/Los_Angeles</option>
+              <option value="America/New_York">America/New_York</option>
+              <option value="Europe/London">Europe/London</option>
+            </select>
+            <div class="field-hint">
+              <span id="detectedTzText"></span>
+              <button type="button" class="mini-btn" id="useDetectedTzBtn" hidden data-i18n="btn_use_tz">Use</button>
+            </div>
+          </div>
+          <div class="field">
+            <label for="bUpgradeStart" data-i18n="lbl_upgrade_start">Upgrade Start (--upgrade-start)</label>
+            <input type="text" id="bUpgradeStart" maxlength="5" placeholder="04:00">
+            <div class="field-error" id="errUpgradeStart"></div>
+          </div>
+          <div class="field">
+            <label for="bRebootTime" data-i18n="lbl_reboot_time">Reboot Time (--reboot-time)</label>
+            <input type="text" id="bRebootTime" maxlength="5" placeholder="05:30">
+            <div class="field-error" id="errRebootTime"></div>
           </div>
         </div>
 
@@ -805,9 +1012,14 @@
           <label class="chk"><input type="checkbox" id="bNonInt"> <span data-i18n="chk_non_int">Unattended (<code>--non-interactive</code>)</span></label>
         </div>
 
+        <div class="window-preview" id="windowPreview"></div>
+
         <div class="builder-out">
           <pre id="builderCmd">bash &lt;(curl -fsSL 'https://vps-bootstrap.pages.dev/vps-setup.sh')</pre>
           <button type="button" class="copy-btn" id="builderCopyBtn" data-i18n="btn_copy">Copy</button>
+        </div>
+        <div class="builder-hint" data-i18n="builder_curl_hint">
+          Note: <code>-fsSL</code> / <code>-fsSLO</code> keeps redirect handling (<code>-L</code>) and strict HTTP failure checks (<code>-f</code>). If not running as <code>root</code>, pick <code>curl -fsSLO + sudo</code> or download first with <code>curl -fsSLO</code> before running <code>sudo bash vps-setup.sh</code>.
         </div>
       </div>
     </section>
@@ -857,6 +1069,13 @@
               </div>
               <span class="file-arrow">-&gt;</span>
             </a>
+            <a class="file-item" href="./preset/recommended.conf">
+              <div>
+                <div class="file-name">/preset/recommended.conf</div>
+                <div class="file-desc" data-i18n="file_preset">Recommended hardening preset fetched by --preset recommended</div>
+              </div>
+              <span class="file-arrow">-&gt;</span>
+            </a>
             <a class="file-item" href="./lang/zh-cn.lang">
               <div>
                 <div class="file-name">/lang/zh-cn.lang</div>
@@ -878,9 +1097,9 @@
               </div>
               <span class="file-arrow">-&gt;</span>
             </a>
-            <a class="file-item" href="https://github.com/SodaWithoutSparkles/vps-bootstrap" target="_blank" rel="noopener noreferrer">
+            <a class="file-item" id="readmeFileLink" href="https://github.com/SodaWithoutSparkles/vps-bootstrap/blob/main/README.md" target="_blank" rel="noopener noreferrer">
               <div>
-                <div class="file-name">README.md &amp; README.zh-CN.md</div>
+                <div class="file-name" id="readmeFileName">README.md</div>
                 <div class="file-desc" data-i18n="file_readme">Full documentation &amp; source repository on GitHub</div>
               </div>
               <span class="file-arrow">-&gt;</span>
@@ -906,11 +1125,14 @@
     (function () {
       const CLOUDFLARE_URL = "https://vps-bootstrap.pages.dev/vps-setup.sh";
       const GITHUB_URL = "https://raw.githubusercontent.com/SodaWithoutSparkles/vps-bootstrap/refs/heads/main/vps-setup.sh";
+      const README_EN_URL = "https://github.com/SodaWithoutSparkles/vps-bootstrap/blob/main/README.md";
+      const README_ZH_URL = "https://github.com/SodaWithoutSparkles/vps-bootstrap/blob/main/README.zh-CN.md";
 
       const I18N = {
         en: {
           nav_pipeline: "Pipeline",
           nav_features: "Features",
+          nav_presets: "Presets",
           nav_builder: "Command Builder",
           nav_files: "Files & Tuning",
           badge_mode: "Interactive · Config · Dry-Run",
@@ -919,13 +1141,16 @@
           cta_builder: "Customize Command",
           cta_script: "View vps-setup.sh",
           cta_docs: "Read Docs",
-          tab_inspect: "Download",
+          tab_preset: "Preset",
+          tab_inspect: "Download & sudo",
           btn_copy: "Copy",
           foot_endpoints: "Direct assets:",
           note_cloudflare: "Run as root on a fresh Debian/Ubuntu VPS (interactive prompts + Cloudflare-hosted lang packs):",
+          note_preset: "Run as root with the recommended preset (auto-enables hardening & IP timezone; prompts only for admin password & missing SSH key):",
           note_github: "Run as root directly from GitHub Raw:",
-          note_inspect: "Download first, review locally, then run as root or via sudo:",
+          note_inspect: "Download first with -fsSLO, review locally, then run via sudo (recommended for non-root users):",
           note_windows: "Upload and execute from Windows PowerShell (LF conversion + automatic temp cleanup):",
+          hero_curl_hint: "Tip: Keep <code>-fsSL</code> so <code>curl</code> follows HTTP redirects (<code>-L</code>) and fails on HTTP errors (<code>-f</code>). Non-root <code>sudo</code> users should use <code>curl -fsSLO</code> + <code>sudo bash vps-setup.sh</code> (since <code>sudo</code> closes <code>/dev/fd/*</code>).",
           sec_pipeline_title: "Execution Pipeline",
           sec_pipeline_sub: "Runs in a predictable, idempotent sequence after plan confirmation (or preview with <code>--dry-run</code>).",
           p1: "APT & CLI Tools",
@@ -947,16 +1172,32 @@
           f2_title: "UFW, nftables & Fail2ban",
           f2_desc: "Choose <code>ufw</code>, a dual-stack <code>/etc/nftables.conf</code> ruleset (<code>nftables-setup</code>), <code>nftables-keep</code>, or <code>none</code>. Fail2ban uses <code>backend = systemd</code> and switches to <code>nftables[type=multiport]</code> automatically in nftables modes.",
           f3_title: "Timezone-Converted Upgrades",
-          f3_desc: "Configures <code>unattended-upgrades</code> (<code>origin=*</code>, unused kernel cleanup, auto-reboot) and converts your reference window (e.g. <code>04:00</code>–<code>05:30 Asia/Tokyo</code>) into server local time with pre-run DST adjustment.",
+          f3_desc: "Configures <code>unattended-upgrades</code> (<code>origin=*</code>, unused kernel cleanup, auto-reboot) and converts your reference window (default <code>04:00</code>–<code>05:30 Asia/Singapore</code>) into server local time with pre-run DST adjustment.",
           f4_title: "BBR & RAM-Tiered TCP",
           f4_desc: "Enables TCP BBR with <code>fq_codel</code> (or <code>fq</code>) and scales <code>rmem_max</code>/<code>wmem_max</code>/<code>nf_conntrack_max</code> across four RAM tiers inside <code>99-zzz-network-tuning.conf</code> so provider configs stay overridden.",
           f5_title: "Zram, Swap & Log Caps",
           f5_desc: "Sets up Fedora-style zram (<code>systemd-zram-generator</code> / <code>zram-tools</code>, <code>lz4</code>, <code>min(ram*1.0, 4096)</code>), idempotent swapfile (skipped in containers), smart <code>vm.swappiness</code>, and <code>50M</code> journald + <code>10M</code> logrotate limits.",
           f6_title: "Config Parser & Lang Packs",
           f6_desc: "Parses <code>vps.conf</code> and <code>.lang</code> files without <code>source</code>/<code>eval</code>. Fetches <code>zh-cn.lang</code> from Cloudflare Pages (with GitHub Raw fallback) or local <code>./lang/</code>, plus optional GeoIP timezone detection and <code>chrony</code>-safe NTP.",
+          sec_presets_title: "Presets (<code>preset/</code>)",
+          sec_presets_sub: "Fetch curated defaults dynamically with <code>--preset &lt;name&gt;</code> (Cloudflare Pages primary, GitHub Raw fallback) and override any flag via <code>--config</code> or CLI.",
+          preset_rec_title: "Recommended Hardened Preset",
+          preset_rec_desc: "Answers \"yes\" to all recommended hardening, package, tuning, and maintenance options without stepping through 20+ prompts—leaving only the three essential per-server decisions interactive or online:",
+          preset_li_1: "<strong>Admin password prompt</strong>: Prompts to set or skip the admin user's login password (unless supplied via <code>--password-file</code> or <code>--config</code>).",
+          preset_li_2: "<strong>SSH key fallback prompt</strong>: Automatically uses keys from <code>SUDO_USER</code> or <code>/root/.ssh/authorized_keys</code>, and only prompts you to paste one if none is found.",
+          preset_li_3: "<strong>Online IP timezone</strong>: Enables <code>AUTO_TIMEZONE=\"true\"</code> (<code>api.ipapi.is</code> / <code>ip-api.com</code>) automatically with fallback to <code>America/Los_Angeles</code>.",
+          preset_li_4: "<strong>Full stack enabled</strong>: <code>NOPASSWD</code> sudo, <code>deploy</code> user, key-only SSH, <code>ufw</code> + <code>fail2ban</code>, <code>apt</code> upgrade + tools, <code>unattended-upgrades</code> (<code>04:00</code>–<code>05:30 Asia/Singapore</code>), BBR <code>fq_codel</code>, <code>2G</code> swap + <code>auto</code> zram, and <code>50M</code> journald caps.",
+          btn_copy_cmd: "Copy Command",
+          btn_load_builder: "Load in Builder",
+          btn_view_preset: "View .conf",
+          preset_sec_note: "Security: Presets strictly reject password keys (<code>ADMIN_PASSWORD</code>, <code>DEPLOY_PASSWORD</code>). Use a local <code>--config</code> file or <code>--password-file</code> for preset-free secrets.",
           sec_builder_title: "Interactive Command Builder",
           sec_builder_sub: "Generate a tailored command with only the flags you need—defaults stay omitted.",
+          lbl_preset: "Preset (--preset)",
+          opt_preset_none: "None (custom)",
+          opt_preset_rec: "recommended (preset/recommended.conf)",
           lbl_source: "Execution Source",
+          opt_cf_sudo: "Cloudflare (non-root: curl -fsSLO + sudo)",
           opt_local: "Local file (sudo bash vps-setup.sh)",
           lbl_lang: "UI Language (--lang)",
           opt_prompt_en: "Prompt interactively / en",
@@ -967,13 +1208,20 @@
           lbl_swap: "Disk Swap (--swap)",
           lbl_zram: "Zram (--zram)",
           lbl_net: "BBR & Qdisc",
-          lbl_tz: "Timezone",
+          lbl_tz: "Server Timezone (--timezone)",
           opt_tz_default: "Prompt / America/Los_Angeles",
           opt_tz_auto: "Auto-detect via IP (--auto-timezone)",
+          lbl_upgrade_tz: "Operator Ref TZ (--upgrade-tz)",
+          opt_upgrade_sg: "Asia/Singapore (UTC+8, default)",
+          opt_upgrade_local: "local (Server timezone)",
+          btn_use_tz: "Use",
+          lbl_upgrade_start: "Upgrade Start (--upgrade-start)",
+          lbl_reboot_time: "Reboot Time (--reboot-time)",
           chk_no_deploy: "Skip deploy user (<code>--no-deploy-user</code>)",
           chk_no_f2b: "Skip Fail2ban (<code>--no-fail2ban</code>)",
           chk_dry_run: "Preview plan only (<code>--dry-run</code>)",
           chk_non_int: "Unattended (<code>--non-interactive</code>)",
+          builder_curl_hint: "Note: <code>-fsSL</code> / <code>-fsSLO</code> keeps redirect handling (<code>-L</code>) and strict HTTP failure checks (<code>-f</code>). If not running as <code>root</code>, pick <code>curl -fsSLO + sudo</code> or download first with <code>curl -fsSLO</code> before running <code>sudo bash vps-setup.sh</code>.",
           sec_tiers_title: "RAM-Tiered TCP Buffer Profiles",
           sec_tiers_sub: "Automatically selected from <code>/proc/meminfo</code> and written to <code>99-zzz-network-tuning.conf</code>.",
           th_ram: "Detected RAM",
@@ -981,17 +1229,26 @@
           sec_files_title: "Project Files & Endpoints",
           sec_files_sub: "Served directly from Cloudflare Pages and mirrored on GitHub.",
           file_setup: "Main Debian/Ubuntu provisioning & hardening script",
+          file_preset: "Recommended hardening preset fetched by --preset recommended",
           file_lang: "Primary Simplified Chinese localization pack",
           file_conf: "Reusable config template for multi-VPS runs",
           file_ps1: "Windows PowerShell SSH/SCP deployment wrapper",
           file_readme: "Full documentation & source repository on GitHub",
           err_user: "Use lowercase letters, digits, _ or - (not root).",
           err_port: "Port must be 1–65535.",
+          err_hhmm: "Use 24h HH:MM (e.g. 04:00).",
+          tz_detected_prefix: "Browser TZ: ",
+          tz_detected_unavailable: "Browser TZ unavailable",
+          win_label: "Maintenance window:",
+          win_auto_server: "converted at runtime to detected server IP timezone",
+          win_local_same: "runs in server local time ({tz})",
+          win_converted: "currently {start}–{end} in {tz}",
           toast_copied: "Copied to clipboard"
         },
         "zh-cn": {
           nav_pipeline: "执行流程",
           nav_features: "核心特性",
+          nav_presets: "预设配置",
           nav_builder: "命令生成器",
           nav_files: "文件与调优",
           badge_mode: "交互式 · 配置文件 · 演练模式",
@@ -999,14 +1256,17 @@
           hero_lead: "单一且经过审计的 Bash 入口脚本，为全新 Debian 与 Ubuntu 服务器完成管理员与部署用户创建、优先覆盖的 SSH 加固、UFW/nftables 防火墙、Fail2ban、维护窗口自动更新、BBR、zram 及日志容量限制。",
           cta_builder: "自定义生成命令",
           cta_script: "查看 vps-setup.sh",
-          cta_docs: "阅读文档",
-          tab_inspect: "先下载审查",
+          cta_docs: "阅读中文文档",
+          tab_preset: "推荐预设",
+          tab_inspect: "下载与 sudo",
           btn_copy: "复制",
           foot_endpoints: "直链资源：",
           note_cloudflare: "在全新 Debian/Ubuntu VPS 上以 root 身份运行（支持交互配置与 Cloudflare 托管中文语言包）：",
+          note_preset: "使用 recommended 预设以 root 运行（自动启用全套加固与 IP 时区检测；仅提示管理员密码及缺失的 SSH 公钥）：",
           note_github: "从 GitHub Raw 直接以 root 运行：",
-          note_inspect: "先下载到本地检查内容，再以 root 或 sudo 运行：",
+          note_inspect: "先用 -fsSLO 下载并审查，再通过 sudo 运行（普通 sudo 用户推荐）：",
           note_windows: "通过 Windows PowerShell 上传并执行（自动转换 LF 换行并清理临时文件）：",
+          hero_curl_hint: "提示：请保留 <code>-fsSL</code> 让 <code>curl</code> 跟随 HTTP 重定向（<code>-L</code>）并在 HTTP 错误时及时失败（<code>-f</code>）。非 <code>root</code> 的 <code>sudo</code> 用户请改用 <code>curl -fsSLO</code> + <code>sudo bash vps-setup.sh</code>（因 <code>sudo</code> 默认会关闭 <code>/dev/fd/*</code>）。",
           sec_pipeline_title: "执行流水线",
           sec_pipeline_sub: "在确认配置摘要后按幂等顺序执行（支持先用 <code>--dry-run</code> 演练预览）。",
           p1: "APT 与常用工具",
@@ -1028,16 +1288,32 @@
           f2_title: "UFW、nftables 与 Fail2ban",
           f2_desc: "可选 <code>ufw</code>、双栈 <code>/etc/nftables.conf</code>（<code>nftables-setup</code>）、<code>nftables-keep</code> 或 <code>none</code>。Fail2ban 默认启用 <code>backend = systemd</code>，并在 nftables 模式下自动切换 <code>nftables[type=multiport]</code>。",
           f3_title: "跨时区自动更新窗口",
-          f3_desc: "配置 <code>unattended-upgrades</code>（<code>origin=*</code>、清理旧内核、自动重启），并可将参考窗口（如 <code>04:00</code>–<code>05:30 Asia/Tokyo</code>）自动换算为服务器本地时区，运行前自动同步夏令时。",
+          f3_desc: "配置 <code>unattended-upgrades</code>（<code>origin=*</code>、清理旧内核、自动重启），并可将参考窗口（默认 <code>04:00</code>–<code>05:30 Asia/Singapore</code>）自动换算为服务器本地时区，运行前自动同步夏令时。",
           f4_title: "BBR 与内存分级 TCP",
           f4_desc: "默认开启 TCP BBR 与 <code>fq_codel</code>（可切 <code>fq</code>），按四档内存自动缩放 <code>rmem_max</code>/<code>wmem_max</code>/<code>nf_conntrack_max</code>，写入 <code>99-zzz-network-tuning.conf</code> 确保覆盖厂商默认参数。",
           f5_title: "Zram、Swap 与日志保护",
           f5_desc: "配置 Fedora 风格 zram（<code>systemd-zram-generator</code> / <code>zram-tools</code>、<code>lz4</code>、<code>min(ram*1.0, 4096)</code>）、幂等 swapfile（容器内自动跳过）、智能 <code>vm.swappiness</code>，以及 <code>50M</code> journald 与 <code>10M</code> logrotate 上限。",
           f6_title: "安全解析器与多语言包",
           f6_desc: "无 <code>source</code>/<code>eval</code> 安全解析 <code>vps.conf</code> 与 <code>.lang</code>。优先从 Cloudflare Pages 加载 <code>zh-cn.lang</code>（失败时自动回退 GitHub Raw）或读取本地 <code>./lang/</code>，支持 IP 时区识别与 <code>chrony</code> 兼容。",
+          sec_presets_title: "预设配置 (<code>preset/</code>)",
+          sec_presets_sub: "通过 <code>--preset &lt;名称&gt;</code> 动态获取预设（Cloudflare Pages 主线路，GitHub Raw 自动回退），且可用 <code>--config</code> 或 CLI 参数继续覆盖。",
+          preset_rec_title: "推荐安全加固预设（recommended）",
+          preset_rec_desc: "无需逐一回答 20 多项问题，自动对所有推荐的加固、工具、内核调优和自动更新选项选“是”，仅保留三项核心自适应决策：",
+          preset_li_1: "<strong>提示设置管理员密码</strong>：询问是否设置或跳过管理员登录密码（如已通过 <code>--password-file</code> 或 <code>--config</code> 提供则跳过询问）。",
+          preset_li_2: "<strong>缺失时询问 SSH 公钥</strong>：若 <code>SUDO_USER</code> 或 <code>/root/.ssh/authorized_keys</code> 已有有效公钥则直接采用，仅在未找到时提示粘贴。",
+          preset_li_3: "<strong>允许在线 IP 时区检测</strong>：自动开启 <code>AUTO_TIMEZONE=\"true\"</code>（<code>api.ipapi.is</code> / <code>ip-api.com</code>），失败时回退至 <code>America/Los_Angeles</code>。",
+          preset_li_4: "<strong>全套默认开启</strong>：<code>NOPASSWD</code> sudo、<code>deploy</code> 用户、仅密钥 SSH、<code>ufw</code> + <code>fail2ban</code>、<code>apt</code> 更新与工具、<code>unattended-upgrades</code>（<code>04:00</code>–<code>05:30 Asia/Singapore</code>）、BBR <code>fq_codel</code>、<code>2G</code> swap + <code>auto</code> zram 以及 <code>50M</code> journald 限制。",
+          btn_copy_cmd: "复制命令",
+          btn_load_builder: "载入生成器",
+          btn_view_preset: "查看 .conf",
+          preset_sec_note: "安全机制：预设文件严禁包含密码项（<code>ADMIN_PASSWORD</code>、<code>DEPLOY_PASSWORD</code>），含密码字段会直接拒绝加载；如需传入密码请使用本地 <code>--config</code> 或 <code>--password-file</code>。",
           sec_builder_title: "交互式命令生成器",
           sec_builder_sub: "按需勾选或填写参数，自动生成精简命令（保持默认值的参数将自动省略）。",
+          lbl_preset: "预设配置 (--preset)",
+          opt_preset_none: "无（自定义参数）",
+          opt_preset_rec: "recommended (preset/recommended.conf)",
           lbl_source: "脚本来源",
+          opt_cf_sudo: "Cloudflare (非 root: curl -fsSLO + sudo)",
           opt_local: "本地脚本 (sudo bash vps-setup.sh)",
           lbl_lang: "界面语言 (--lang)",
           opt_prompt_en: "交互询问 / 默认 en",
@@ -1048,13 +1324,20 @@
           lbl_swap: "磁盘 Swap (--swap)",
           lbl_zram: "Zram (--zram)",
           lbl_net: "BBR 与队列调度",
-          lbl_tz: "系统时区",
+          lbl_tz: "服务器时区 (--timezone)",
           opt_tz_default: "交互询问 / America/Los_Angeles",
           opt_tz_auto: "通过 IP 自动识别 (--auto-timezone)",
+          lbl_upgrade_tz: "运维参考时区 (--upgrade-tz)",
+          opt_upgrade_sg: "Asia/Singapore (UTC+8，默认)",
+          opt_upgrade_local: "local（跟随服务器时区）",
+          btn_use_tz: "应用",
+          lbl_upgrade_start: "更新开始时间 (--upgrade-start)",
+          lbl_reboot_time: "自动重启时间 (--reboot-time)",
           chk_no_deploy: "跳过创建 deploy 用户 (<code>--no-deploy-user</code>)",
           chk_no_f2b: "跳过 Fail2ban (<code>--no-fail2ban</code>)",
           chk_dry_run: "仅演练预览不修改系统 (<code>--dry-run</code>)",
           chk_non_int: "无人值守模式 (<code>--non-interactive</code>)",
+          builder_curl_hint: "提示：<code>-fsSL</code> / <code>-fsSLO</code> 保留了重定向跟随（<code>-L</code>）和 HTTP 错误拦截（<code>-f</code>）。若当前不是 <code>root</code> 用户，请选择 <code>curl -fsSLO + sudo</code>，或先用 <code>curl -fsSLO</code> 下载后再运行 <code>sudo bash vps-setup.sh</code>。",
           sec_tiers_title: "内存分级 TCP 缓冲区档位",
           sec_tiers_sub: "自动读取 <code>/proc/meminfo</code> 匹配档位并写入 <code>99-zzz-network-tuning.conf</code>。",
           th_ram: "检测内存",
@@ -1062,12 +1345,20 @@
           sec_files_title: "仓库文件与直链入口",
           sec_files_sub: "由 Cloudflare Pages 托管提供高速直链，并与 GitHub 仓库保持同步。",
           file_setup: "Debian/Ubuntu 主初始化与安全加固脚本",
+          file_preset: "通过 --preset recommended 加载的推荐加固预设",
           file_lang: "首选简体中文语言包",
           file_conf: "适合多台 VPS 复用的配置模板",
           file_ps1: "Windows PowerShell SSH/SCP 部署辅助脚本",
-          file_readme: "GitHub 上的完整中英文文档与源码仓库",
+          file_readme: "GitHub 上的完整中文文档与源码仓库",
           err_user: "仅允许小写字母、数字、下划线或连字符（且不能为 root）。",
           err_port: "端口号需在 1–65535 之间。",
+          err_hhmm: "请使用 24 小时制 HH:MM（如 04:00）。",
+          tz_detected_prefix: "当前浏览器时区：",
+          tz_detected_unavailable: "无法读取浏览器时区",
+          win_label: "维护时间窗口：",
+          win_auto_server: "运行时自动换算为服务器公网 IP 所在时区",
+          win_local_same: "按服务器本地时区 ({tz}) 执行",
+          win_converted: "当前对应服务器时间 {start}–{end} ({tz})",
           toast_copied: "已复制到剪贴板"
         }
       };
@@ -1076,6 +1367,10 @@
         cloudflare: {
           noteKey: "note_cloudflare",
           cmd: "bash <(curl -fsSL '" + CLOUDFLARE_URL + "')"
+        },
+        preset: {
+          noteKey: "note_preset",
+          cmd: "bash <(curl -fsSL '" + CLOUDFLARE_URL + "') --preset recommended"
         },
         github: {
           noteKey: "note_github",
@@ -1093,11 +1388,84 @@
 
       let currentLang = "en";
       let currentTab = "cloudflare";
+      let detectedBrowserTz = "";
       let toastTimer = null;
 
       function shQuote(val) {
         if (/^[a-zA-Z0-9._:/=,+@-]+$/.test(val)) return val;
         return "'" + val.replace(/'/g, "'\\''") + "'";
+      }
+
+      function isValidTz(tz) {
+        if (!tz) return false;
+        try {
+          new Intl.DateTimeFormat("en-US", { timeZone: tz });
+          return true;
+        } catch (e) {
+          return false;
+        }
+      }
+
+      function getTzParts(date, timeZone) {
+        const parts = new Intl.DateTimeFormat("en-CA", {
+          timeZone: timeZone,
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23"
+        }).formatToParts(date);
+        const map = {};
+        parts.forEach(function (p) { map[p.type] = p.value; });
+        return {
+          year: Number(map.year),
+          month: Number(map.month),
+          day: Number(map.day),
+          hour: Number(map.hour),
+          minute: Number(map.minute),
+          hhmm: map.hour + ":" + map.minute
+        };
+      }
+
+      function convertHhmm(hhmm, fromTz, toTz) {
+        if (!fromTz || fromTz === "local" || fromTz === toTz) return hhmm;
+        const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm);
+        if (!m) return hhmm;
+        try {
+          const today = getTzParts(new Date(), fromTz);
+          const targetH = Number(m[1]);
+          const targetMin = Number(m[2]);
+          const guessUtc = Date.UTC(today.year, today.month - 1, today.day, targetH, targetMin);
+          const p1 = getTzParts(new Date(guessUtc), fromTz);
+          const diff1 = Date.UTC(p1.year, p1.month - 1, p1.day, p1.hour, p1.minute) - guessUtc;
+          let instant = guessUtc - diff1;
+          const p2 = getTzParts(new Date(instant), fromTz);
+          const diff2 = Date.UTC(p2.year, p2.month - 1, p2.day, p2.hour, p2.minute) - instant;
+          instant = guessUtc - diff2;
+          return getTzParts(new Date(instant), toTz).hhmm;
+        } catch (e) {
+          return "";
+        }
+      }
+
+      function initOperatorTimezone() {
+        try {
+          const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+          if (tz && isValidTz(tz)) {
+            detectedBrowserTz = tz;
+            const sel = document.getElementById("bUpgradeTz");
+            const exists = Array.from(sel.options).some(function (o) { return o.value === tz; });
+            if (!exists) {
+              const opt = document.createElement("option");
+              opt.value = tz;
+              opt.textContent = tz + " (Browser)";
+              sel.insertBefore(opt, sel.options[1] || null);
+            }
+          }
+        } catch (e) {
+          detectedBrowserTz = "";
+        }
       }
 
       function showToast(msg) {
@@ -1139,7 +1507,7 @@
         document.querySelectorAll("[data-i18n]").forEach(function (el) {
           const key = el.getAttribute("data-i18n");
           if (dict[key] !== undefined) {
-            if (dict[key].indexOf("<code>") !== -1) {
+            if (/<(?:code|strong)>/.test(dict[key])) {
               el.innerHTML = dict[key];
             } else {
               el.textContent = dict[key];
@@ -1149,6 +1517,12 @@
         document.querySelectorAll("[data-lang-toggle]").forEach(function (btn) {
           btn.classList.toggle("active", btn.getAttribute("data-lang-toggle") === lang);
         });
+
+        const readmeUrl = lang === "zh-cn" ? README_ZH_URL : README_EN_URL;
+        document.getElementById("ctaDocsBtn").href = readmeUrl;
+        document.getElementById("readmeFileLink").href = readmeUrl;
+        document.getElementById("readmeFileName").textContent = lang === "zh-cn" ? "README.zh-CN.md" : "README.md";
+
         renderHeroTab(currentTab);
         updateBuilder();
       }
@@ -1163,8 +1537,95 @@
         document.getElementById("heroCmd").textContent = spec.cmd;
       }
 
+      function renderWindowPreview(upgradeTz, startTime, rebootTime, serverTzVal) {
+        const dict = I18N[currentLang];
+        const el = document.getElementById("windowPreview");
+        el.textContent = "";
+
+        const labelSpan = document.createElement("span");
+        labelSpan.textContent = dict.win_label;
+        el.appendChild(labelSpan);
+
+        const refCode = document.createElement("code");
+        refCode.textContent = startTime + "–" + rebootTime + " " + upgradeTz;
+        el.appendChild(refCode);
+
+        const arrow = document.createElement("span");
+        arrow.textContent = "->";
+        el.appendChild(arrow);
+
+        const detailSpan = document.createElement("span");
+        if (serverTzVal === "auto") {
+          detailSpan.textContent = dict.win_auto_server;
+          el.appendChild(detailSpan);
+          return;
+        }
+        const effectiveServerTz = serverTzVal || "America/Los_Angeles";
+        if (upgradeTz === "local" || upgradeTz === effectiveServerTz) {
+          detailSpan.textContent = dict.win_local_same.replace("{tz}", effectiveServerTz);
+          el.appendChild(detailSpan);
+          return;
+        }
+        const convStart = convertHhmm(startTime, upgradeTz, effectiveServerTz);
+        const convReboot = convertHhmm(rebootTime, upgradeTz, effectiveServerTz);
+        if (convStart && convReboot) {
+          detailSpan.textContent = dict.win_converted
+            .replace("{start}", convStart)
+            .replace("{end}", convReboot)
+            .replace("{tz}", effectiveServerTz);
+        } else {
+          detailSpan.textContent = effectiveServerTz;
+        }
+        el.appendChild(detailSpan);
+      }
+
+      const PRESET_DEFAULTS = {
+        recommended: {
+          firewall: "ufw",
+          swap: "2G",
+          zram: "auto",
+          net: "fq_codel",
+          tz: "auto",
+          upgradeTz: "Asia/Singapore",
+          upgradeStart: "04:00",
+          rebootTime: "05:30",
+          noDeploy: false,
+          noF2b: false
+        }
+      };
+
+      const BASE_DEFAULTS = {
+        firewall: "ufw",
+        swap: "2G",
+        zram: "auto",
+        net: "fq_codel",
+        tz: "",
+        upgradeTz: "Asia/Singapore",
+        upgradeStart: "04:00",
+        rebootTime: "05:30",
+        noDeploy: false,
+        noF2b: false
+      };
+
+      function applyPresetToBuilder(presetName) {
+        const p = PRESET_DEFAULTS[presetName] || BASE_DEFAULTS;
+        document.getElementById("bFirewall").value = p.firewall;
+        document.getElementById("bSwap").value = p.swap;
+        document.getElementById("bZram").value = p.zram;
+        document.getElementById("bNet").value = p.net;
+        document.getElementById("bTz").value = p.tz;
+        document.getElementById("bUpgradeTz").value = p.upgradeTz;
+        document.getElementById("bUpgradeStart").value = "";
+        document.getElementById("bRebootTime").value = "";
+        document.getElementById("bNoDeploy").checked = p.noDeploy;
+        document.getElementById("bNoF2b").checked = p.noF2b;
+        updateBuilder();
+      }
+
       function updateBuilder() {
         const dict = I18N[currentLang];
+        const preset = document.getElementById("bPreset").value;
+        const baseDef = PRESET_DEFAULTS[preset] || BASE_DEFAULTS;
         const source = document.getElementById("bSource").value;
         const lang = document.getElementById("bLang").value;
         const user = document.getElementById("bUser").value.trim();
@@ -1175,17 +1636,39 @@
         const zram = document.getElementById("bZram").value;
         const net = document.getElementById("bNet").value;
         const tz = document.getElementById("bTz").value;
+        const upgradeTz = document.getElementById("bUpgradeTz").value;
+        const upgradeStartInput = document.getElementById("bUpgradeStart").value.trim();
+        const rebootTimeInput = document.getElementById("bRebootTime").value.trim();
         const noDeploy = document.getElementById("bNoDeploy").checked;
         const noF2b = document.getElementById("bNoF2b").checked;
         const dryRun = document.getElementById("bDryRun").checked;
         const nonInt = document.getElementById("bNonInt").checked;
 
+        const detectedTextEl = document.getElementById("detectedTzText");
+        const useDetectedBtn = document.getElementById("useDetectedTzBtn");
+        if (detectedBrowserTz) {
+          detectedTextEl.textContent = dict.tz_detected_prefix + detectedBrowserTz;
+          useDetectedBtn.hidden = (upgradeTz === detectedBrowserTz);
+        } else {
+          detectedTextEl.textContent = dict.tz_detected_unavailable;
+          useDetectedBtn.hidden = true;
+        }
+
         const errUserEl = document.getElementById("errUser");
         const errPortEl = document.getElementById("errPort");
+        const errStartEl = document.getElementById("errUpgradeStart");
+        const errRebootEl = document.getElementById("errRebootTime");
         errUserEl.textContent = "";
         errPortEl.textContent = "";
+        errStartEl.textContent = "";
+        errRebootEl.textContent = "";
+
+        const hhmmRe = /^([01]\d|2[0-3]):[0-5]\d$/;
+        let effStart = baseDef.upgradeStart;
+        let effReboot = baseDef.rebootTime;
 
         const args = [];
+        if (preset) args.push("--preset", preset);
         if (lang) args.push("--lang", lang);
         if (user) {
           if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user === "root") {
@@ -1203,30 +1686,70 @@
             args.push("--ssh-port", String(pNum));
           }
         }
-        if (firewall !== "ufw") args.push("--firewall", firewall);
+        if (firewall !== baseDef.firewall) args.push("--firewall", firewall);
         if (ports && (firewall === "ufw" || firewall === "nftables-setup")) {
           args.push("--ports", shQuote(ports.replace(/\s+/g, "")));
         }
         if (noF2b) args.push("--no-fail2ban");
-        if (swap !== "2G") args.push("--swap", swap);
-        if (zram !== "auto") args.push("--zram", zram);
-        if (net === "fq") args.push("--qdisc", "fq");
-        if (net === "none") args.push("--no-bbr");
-        if (tz === "auto") {
-          args.push("--auto-timezone");
-        } else if (tz) {
-          args.push("--timezone", tz);
+        if (swap !== baseDef.swap) args.push("--swap", swap);
+        if (zram !== baseDef.zram) args.push("--zram", zram);
+        if (net !== baseDef.net) {
+          if (net === "fq") args.push("--qdisc", "fq");
+          if (net === "none") args.push("--no-bbr");
+        }
+        if (tz !== baseDef.tz) {
+          if (tz === "auto") {
+            args.push("--auto-timezone");
+          } else if (tz) {
+            args.push("--timezone", tz);
+          } else if (preset) {
+            args.push("--timezone", "America/Los_Angeles");
+          }
+        }
+        if (upgradeTz && upgradeTz !== baseDef.upgradeTz) {
+          args.push("--upgrade-tz", upgradeTz);
+        }
+        if (upgradeStartInput) {
+          if (!hhmmRe.test(upgradeStartInput)) {
+            errStartEl.textContent = dict.err_hhmm;
+          } else {
+            effStart = upgradeStartInput;
+            if (upgradeStartInput !== baseDef.upgradeStart) {
+              args.push("--upgrade-start", upgradeStartInput);
+            }
+          }
+        }
+        if (rebootTimeInput) {
+          if (!hhmmRe.test(rebootTimeInput)) {
+            errRebootEl.textContent = dict.err_hhmm;
+          } else {
+            effReboot = rebootTimeInput;
+            if (rebootTimeInput !== baseDef.rebootTime) {
+              args.push("--reboot-time", rebootTimeInput);
+            }
+          }
         }
         if (nonInt) args.push("--non-interactive");
         if (dryRun) args.push("--dry-run");
 
-        let base = "sudo bash vps-setup.sh";
+        renderWindowPreview(upgradeTz, effStart, effReboot, tz);
+
+        const flagStr = args.join(" ");
+        let cmd = "";
         if (source === "cloudflare") {
-          base = "bash <(curl -fsSL '" + CLOUDFLARE_URL + "')";
+          const base = "bash <(curl -fsSL '" + CLOUDFLARE_URL + "')";
+          cmd = flagStr ? base + " " + flagStr : base;
+        } else if (source === "cloudflare_sudo") {
+          const dl = "curl -fsSLO '" + CLOUDFLARE_URL + "'";
+          const run = flagStr ? "sudo bash vps-setup.sh " + flagStr : "sudo bash vps-setup.sh";
+          cmd = dl + " && " + run;
         } else if (source === "github") {
-          base = "bash <(curl -fsSL '" + GITHUB_URL + "')";
+          const base = "bash <(curl -fsSL '" + GITHUB_URL + "')";
+          cmd = flagStr ? base + " " + flagStr : base;
+        } else {
+          cmd = flagStr ? "sudo bash vps-setup.sh " + flagStr : "sudo bash vps-setup.sh";
         }
-        document.getElementById("builderCmd").textContent = args.length ? base + " " + args.join(" ") : base;
+        document.getElementById("builderCmd").textContent = cmd;
       }
 
       document.querySelectorAll("[data-lang-toggle]").forEach(function (btn) {
@@ -1249,12 +1772,34 @@
         copyText(document.getElementById("builderCmd").textContent);
       });
 
-      ["bSource", "bLang", "bUser", "bPort", "bFirewall", "bPorts", "bSwap", "bZram", "bNet", "bTz", "bNoDeploy", "bNoF2b", "bDryRun", "bNonInt"].forEach(function (id) {
+      document.getElementById("presetCopyBtn").addEventListener("click", function () {
+        copyText(document.getElementById("presetRecCmd").textContent);
+      });
+
+      document.getElementById("applyPresetBtn").addEventListener("click", function () {
+        document.getElementById("bPreset").value = "recommended";
+        applyPresetToBuilder("recommended");
+        document.getElementById("builder").scrollIntoView({ behavior: "smooth" });
+      });
+
+      document.getElementById("bPreset").addEventListener("change", function () {
+        applyPresetToBuilder(this.value);
+      });
+
+      document.getElementById("useDetectedTzBtn").addEventListener("click", function () {
+        if (detectedBrowserTz) {
+          document.getElementById("bUpgradeTz").value = detectedBrowserTz;
+          updateBuilder();
+        }
+      });
+
+      ["bSource", "bLang", "bUser", "bPort", "bFirewall", "bPorts", "bSwap", "bZram", "bNet", "bTz", "bUpgradeTz", "bUpgradeStart", "bRebootTime", "bNoDeploy", "bNoF2b", "bDryRun", "bNonInt"].forEach(function (id) {
         const el = document.getElementById(id);
         el.addEventListener("input", updateBuilder);
         el.addEventListener("change", updateBuilder);
       });
 
+      initOperatorTimezone();
       updateBuilder();
     })();
   </script>

@@ -46,8 +46,8 @@ UNATTENDED_ALL_ORIGINS="true"
 UNATTENDED_AUTO_REBOOT="true"
 UNATTENDED_REBOOT_WITH_USERS="true"
 
-# Maintenance window reference timezone (Asia/Tokyo = UTC+9 with no DST, or "local")
-UPGRADE_WINDOW_TZ="Asia/Tokyo"
+# Maintenance window reference timezone (Asia/Singapore = UTC+8 with no DST, or "local")
+UPGRADE_WINDOW_TZ="Asia/Singapore"
 UPGRADE_START_HHMM="04:00"
 UPGRADE_RANDOM_MIN="60"
 REBOOT_HHMM="05:30"

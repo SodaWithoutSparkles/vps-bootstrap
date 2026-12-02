@@ -1,0 +1,14 @@
+# Local configuration with potential credentials or keys
+vps.conf
+*.local.conf
+
+# Backups and temporary files
+*.bak
+*.tmp
+
+# OS and editor artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/

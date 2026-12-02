@@ -40,7 +40,7 @@ UNATTENDED_ALL_ORIGINS="${UNATTENDED_ALL_ORIGINS:-true}"
 UNATTENDED_AUTO_REBOOT="${UNATTENDED_AUTO_REBOOT:-true}"
 UNATTENDED_REBOOT_WITH_USERS="${UNATTENDED_REBOOT_WITH_USERS:-true}"
 
-UPGRADE_WINDOW_TZ="${UPGRADE_WINDOW_TZ:-Asia/Tokyo}" # UTC+9 (no DST), or "local"
+UPGRADE_WINDOW_TZ="${UPGRADE_WINDOW_TZ:-Asia/Singapore}" # UTC+8 (no DST), or "local"
 UPGRADE_START_HHMM="${UPGRADE_START_HHMM:-04:00}"
 UPGRADE_RANDOM_MIN="${UPGRADE_RANDOM_MIN:-60}"
 REBOOT_HHMM="${REBOOT_HHMM:-05:30}"
@@ -64,9 +64,16 @@ AUTO_TIMEZONE="${AUTO_TIMEZONE:-ask}" # ask | true | false
 ENABLE_NTP="${ENABLE_NTP:-true}"
 
 INTERACTIVE="${INTERACTIVE:-true}"
+PROMPT_ADMIN_PASSWORD="${PROMPT_ADMIN_PASSWORD:-false}"
+PROMPT_MISSING_SSH_KEY="${PROMPT_MISSING_SSH_KEY:-false}"
 DRY_RUN="${DRY_RUN:-false}"
 CONFIG_FILE="${CONFIG_FILE:-}"
 SAVE_CONFIG_PATH="${SAVE_CONFIG_PATH:-}"
+
+PRESET_NAME="${PRESET_NAME:-}"
+DEFAULT_PRESET_BASE_URL="https://vps-bootstrap.pages.dev/preset/"
+FALLBACK_PRESET_BASE_URL="https://raw.githubusercontent.com/SodaWithoutSparkles/vps-bootstrap/main/preset/"
+PRESET_BASE_URL="${PRESET_BASE_URL:-$DEFAULT_PRESET_BASE_URL}"
 
 UI_LANG="${UI_LANG:-}"
 DEFAULT_LANG_BASE_URL="https://vps-bootstrap.pages.dev/lang/"
@@ -80,6 +87,7 @@ LOCAL_REBOOT_HHMM=""
 LOADED_UI_LANG=""
 LOADED_LANG_BASE=""
 LOADED_LANG_SOURCE=""
+LOADED_PRESET_SOURCE=""
 declare -A L10N=()
 
 # ==============================================================================
@@ -585,8 +593,8 @@ is_allowed_config_key() {
     SWAP_SIZE|SWAPPINESS|ENABLE_ZRAM|ZRAM_FRACTION|ZRAM_MAX_SIZE|ZRAM_ALGO|\
     ENABLE_LOG_LIMITS|JOURNAL_MAX_USE|JOURNAL_MAX_FILE|JOURNAL_RUNTIME_MAX|\
     TIMEZONE|AUTO_TIMEZONE|ENABLE_NTP|\
-    UI_LANG|LANG_BASE_URL|\
-    INTERACTIVE|DRY_RUN)
+    UI_LANG|LANG_BASE_URL|PRESET_BASE_URL|\
+    INTERACTIVE|PROMPT_ADMIN_PASSWORD|PROMPT_MISSING_SSH_KEY|DRY_RUN)
       return 0 ;;
     *)
       return 1 ;;
@@ -720,26 +728,43 @@ parse_config_value() {
   printf -v "$_pcv_out" '%s' "$_pcv_val"
 }
 
+parse_config_stream() {
+  local _pcs_src_label="$1" _pcs_mode="${2:-apply}" _pcs_secret_var="${3:-}" _pcs_allow_passwords="${4:-true}"
+  local _pcs_line _pcs_lineno=0 _pcs_key _pcs_rhs _pcs_val _pcs_has_secret=0
+  while IFS= read -r _pcs_line || [[ -n "$_pcs_line" ]]; do
+    (( ++_pcs_lineno ))
+    _pcs_line="${_pcs_line%$'\r'}"
+    [[ "$_pcs_line" =~ ^[[:space:]]*(#|$) ]] && continue
+    [[ "$_pcs_line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)=(.*)$ ]] || die_t L10N_ERR_CFG_SYNTAX "Invalid config syntax in '{1}' line {2}" "$_pcs_src_label" "$_pcs_lineno"
+    _pcs_key="${BASH_REMATCH[1]}"
+    _pcs_rhs="${BASH_REMATCH[2]}"
+    is_allowed_config_key "$_pcs_key" || die_t L10N_ERR_CFG_BAD_KEY "Unknown or disallowed config key '{1}' in '{2}' line {3}" "$_pcs_key" "$_pcs_src_label" "$_pcs_lineno"
+    if [[ "$_pcs_allow_passwords" != "true" && ( "$_pcs_key" == "ADMIN_PASSWORD" || "$_pcs_key" == "DEPLOY_PASSWORD" ) ]]; then
+      die_t L10N_ERR_PRESET_PASSWORD "Password key '{1}' is not allowed in presets ('{2}' line {3}); use --config or --password-file." "$_pcs_key" "$_pcs_src_label" "$_pcs_lineno"
+    fi
+    parse_config_value _pcs_val "$_pcs_rhs" "$_pcs_src_label" "$_pcs_lineno"
+    if [[ "$_pcs_mode" == "apply" ]]; then
+      printf -v "$_pcs_key" '%s' "$_pcs_val"
+      if [[ ( "$_pcs_key" == "ADMIN_PASSWORD" || "$_pcs_key" == "DEPLOY_PASSWORD" ) && -n "$_pcs_val" ]]; then
+        _pcs_has_secret=1
+      fi
+    fi
+  done
+  if [[ -n "$_pcs_secret_var" ]]; then
+    printf -v "$_pcs_secret_var" '%s' "$_pcs_has_secret"
+  fi
+}
+
+validate_preset_stream() {
+  parse_config_stream "$1" "validate" "" "false"
+}
+
 load_config_file() {
   local file="$1"
   [[ -f "$file" && -r "$file" ]] || die_t L10N_ERR_CFG_NOT_FOUND "Config file not found or not a readable regular file: {1}" "$file"
 
-  local line lineno=0 key rhs val
   local has_secret=0
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    (( ++lineno ))
-    line="${line%$'\r'}"
-    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
-    [[ "$line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)=(.*)$ ]] || die_t L10N_ERR_CFG_SYNTAX "Invalid config syntax in '{1}' line {2}" "$file" "$lineno"
-    key="${BASH_REMATCH[1]}"
-    rhs="${BASH_REMATCH[2]}"
-    is_allowed_config_key "$key" || die_t L10N_ERR_CFG_BAD_KEY "Unknown or disallowed config key '{1}' in '{2}' line {3}" "$key" "$file" "$lineno"
-    parse_config_value val "$rhs" "$file" "$lineno"
-    printf -v "$key" '%s' "$val"
-    if [[ ( "$key" == "ADMIN_PASSWORD" || "$key" == "DEPLOY_PASSWORD" ) && -n "$val" ]]; then
-      has_secret=1
-    fi
-  done < "$file"
+  parse_config_stream "$file" "apply" has_secret "true" < "$file"
 
   if (( has_secret )) && [[ -f "$file" ]]; then
     local mode=""
@@ -773,6 +798,66 @@ parse_l10n_stream() {
   done
 }
 
+fetch_pack_payload() {
+  local _fp_subdir="$1" _fp_filename="$2" _fp_base="$3" _fp_def="$4" _fp_fb="$5" _fp_validator="$6"
+  local _fp_payload_var="$7" _fp_src_var="$8" _fp_err_var="$9"
+  local _fp_payload="" _fp_src="" _fp_err="" _fp_local=""
+
+  if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
+    local _fp_dir
+    _fp_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
+    [[ -n "$_fp_dir" ]] && _fp_local="${_fp_dir}/${_fp_subdir}/${_fp_filename}"
+  fi
+
+  if [[ -d "$_fp_base" ]]; then
+    _fp_src="${_fp_base%/}/${_fp_filename}"
+    if [[ -r "$_fp_src" ]]; then
+      _fp_payload="$(<"$_fp_src")"
+    else
+      printf -v "$_fp_src_var" '%s' "$_fp_src"
+      return 1
+    fi
+  elif [[ "${_fp_base%/}" == "${_fp_def%/}" && -n "$_fp_local" && -r "$_fp_local" ]]; then
+    _fp_src="$_fp_local"
+    _fp_payload="$(<"$_fp_src")"
+  elif [[ "$_fp_base" =~ ^https?://[^[:space:]]+$ ]]; then
+    _fp_src="${_fp_base%/}/${_fp_filename}"
+    if ! _fp_payload="$(http_get "$_fp_src")" || [[ -z "$_fp_payload" ]] || ! _fp_err="$("$_fp_validator" "$_fp_src" <<< "$_fp_payload" 2>&1 >/dev/null)"; then
+      if [[ "${_fp_base%/}" == "${_fp_def%/}" && -n "$_fp_fb" ]]; then
+        local _fp_fb_src="${_fp_fb%/}/${_fp_filename}" _fp_fb_payload="" _fp_fb_err=""
+        if _fp_fb_payload="$(http_get "$_fp_fb_src")" && [[ -n "$_fp_fb_payload" ]] && _fp_fb_err="$("$_fp_validator" "$_fp_fb_src" <<< "$_fp_fb_payload" 2>&1 >/dev/null)"; then
+          warn "Could not load '${_fp_src}'; using fallback '${_fp_fb_src}'."
+          _fp_src="$_fp_fb_src"
+          _fp_payload="$_fp_fb_payload"
+          _fp_err=""
+        else
+          printf -v "$_fp_src_var" '%s' "$_fp_src"
+          printf -v "$_fp_err_var" '%s' "${_fp_fb_err:-$_fp_err}"
+          return 1
+        fi
+      else
+        printf -v "$_fp_src_var" '%s' "$_fp_src"
+        printf -v "$_fp_err_var" '%s' "$_fp_err"
+        return 1
+      fi
+    fi
+  else
+    printf -v "$_fp_src_var" '%s' "$_fp_base"
+    return 2
+  fi
+
+  if ! _fp_err="$("$_fp_validator" "$_fp_src" <<< "$_fp_payload" 2>&1 >/dev/null)"; then
+    printf -v "$_fp_src_var" '%s' "$_fp_src"
+    printf -v "$_fp_err_var" '%s' "$_fp_err"
+    return 3
+  fi
+
+  printf -v "$_fp_payload_var" '%s' "$_fp_payload"
+  printf -v "$_fp_src_var" '%s' "$_fp_src"
+  printf -v "$_fp_err_var" '%s' ""
+  return 0
+}
+
 load_language_pack() {
   local requested="$1"
   local code=""
@@ -795,56 +880,61 @@ load_language_pack() {
   LOADED_LANG_SOURCE=""
   [[ "$code" == "en" ]] && return 0
 
-  local payload="" src_label="" local_dir_cand="" err_msg=""
-  if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
-    local script_dir
-    script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
-    [[ -n "$script_dir" ]] && local_dir_cand="${script_dir}/lang/${code}.lang"
-  fi
-
-  if [[ -d "$LANG_BASE_URL" ]]; then
-    src_label="${LANG_BASE_URL%/}/${code}.lang"
-    if [[ -r "$src_label" ]]; then
-      payload="$(<"$src_label")"
-    else
-      warn "Language pack not found at '$src_label'; falling back to English."
+  local payload="" src_label="" err_msg="" rc=0
+  fetch_pack_payload "lang" "${code}.lang" "$LANG_BASE_URL" "$DEFAULT_LANG_BASE_URL" "$FALLBACK_LANG_BASE_URL" parse_l10n_stream payload src_label err_msg || rc=$?
+  case "$rc" in
+    0) ;;
+    2)
+      warn "Invalid LANG_BASE_URL '$LANG_BASE_URL'; falling back to English."
       return 0
-    fi
-  elif [[ "${LANG_BASE_URL%/}" == "${DEFAULT_LANG_BASE_URL%/}" && -n "$local_dir_cand" && -r "$local_dir_cand" ]]; then
-    src_label="$local_dir_cand"
-    payload="$(<"$src_label")"
-  elif [[ "$LANG_BASE_URL" =~ ^https?://[^[:space:]]+$ ]]; then
-    src_label="${LANG_BASE_URL%/}/${code}.lang"
-    if ! payload="$(http_get "$src_label")" || [[ -z "$payload" ]] || ! err_msg="$(parse_l10n_stream "$src_label" <<< "$payload" 2>&1 >/dev/null)"; then
-      if [[ "${LANG_BASE_URL%/}" == "${DEFAULT_LANG_BASE_URL%/}" && -n "${FALLBACK_LANG_BASE_URL:-}" ]]; then
-        local fb_label="${FALLBACK_LANG_BASE_URL%/}/${code}.lang" fb_payload="" fb_err=""
-        if fb_payload="$(http_get "$fb_label")" && [[ -n "$fb_payload" ]] && fb_err="$(parse_l10n_stream "$fb_label" <<< "$fb_payload" 2>&1 >/dev/null)"; then
-          warn "Could not load language pack '$src_label'; using fallback '$fb_label'."
-          src_label="$fb_label"
-          payload="$fb_payload"
-        else
-          warn "Could not fetch language pack '$src_label' (and fallback '$fb_label'); falling back to English."
-          return 0
-        fi
-      else
-        warn "Could not load language pack '$src_label'${err_msg:+ ($err_msg)}; falling back to English."
-        return 0
-      fi
-    fi
-  else
-    warn "Invalid LANG_BASE_URL '$LANG_BASE_URL'; falling back to English."
-    return 0
-  fi
-
-  if ! err_msg="$(parse_l10n_stream "$src_label" <<< "$payload" 2>&1 >/dev/null)"; then
-    warn "Failed to parse language pack '$src_label' (${err_msg:-invalid format}); falling back to English."
-    unset L10N
-    declare -gA L10N=()
-    return 0
-  fi
+      ;;
+    3)
+      warn "Failed to parse language pack '$src_label' (${err_msg:-invalid format}); falling back to English."
+      return 0
+      ;;
+    *)
+      warn "Could not load language pack '$src_label'${err_msg:+ ($err_msg)}; falling back to English."
+      return 0
+      ;;
+  esac
 
   parse_l10n_stream "$src_label" <<< "$payload"
   LOADED_LANG_SOURCE="$src_label"
+}
+
+load_preset() {
+  local requested="$1"
+  local payload="" src_label="" err_msg="" rc=0
+
+  if [[ "$requested" =~ ^https?://[^[:space:]]+$ ]]; then
+    src_label="$requested"
+    if ! payload="$(http_get "$src_label")" || [[ -z "$payload" ]]; then
+      die_t L10N_ERR_PRESET_NOT_FOUND "Could not load preset '{1}' from '{2}'." "$requested" "$src_label"
+    fi
+    if ! err_msg="$(validate_preset_stream "$src_label" <<< "$payload" 2>&1 >/dev/null)"; then
+      die_t L10N_ERR_PRESET_PARSE "Invalid preset '{1}': {2}" "$src_label" "$err_msg"
+    fi
+  elif [[ "$requested" == */* ]]; then
+    [[ -f "$requested" && -r "$requested" ]] || die_t L10N_ERR_PRESET_NOT_FOUND "Could not load preset '{1}' from '{2}'." "$requested" "$requested"
+    src_label="$requested"
+    payload="$(<"$src_label")"
+    if ! err_msg="$(validate_preset_stream "$src_label" <<< "$payload" 2>&1 >/dev/null)"; then
+      die_t L10N_ERR_PRESET_PARSE "Invalid preset '{1}': {2}" "$src_label" "$err_msg"
+    fi
+  else
+    local code="${requested%.conf}"
+    [[ "$code" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]] || die_t L10N_ERR_PRESET_NAME "Invalid preset name: {1}" "$requested"
+    fetch_pack_payload "preset" "${code}.conf" "$PRESET_BASE_URL" "$DEFAULT_PRESET_BASE_URL" "$FALLBACK_PRESET_BASE_URL" validate_preset_stream payload src_label err_msg || rc=$?
+    case "$rc" in
+      0) ;;
+      2) die_t L10N_ERR_PRESET_URL "Invalid PRESET_BASE_URL: {1}" "$PRESET_BASE_URL" ;;
+      3) die_t L10N_ERR_PRESET_PARSE "Invalid preset '{1}': {2}" "$src_label" "$err_msg" ;;
+      *) die_t L10N_ERR_PRESET_NOT_FOUND "Could not load preset '{1}' from '{2}'." "$requested" "$src_label" ;;
+    esac
+  fi
+
+  parse_config_stream "$src_label" "apply" "" "false" <<< "$payload"
+  LOADED_PRESET_SOURCE="$src_label"
 }
 
 prompt_select_language() {
@@ -893,6 +983,8 @@ usage() {
   echo ""
   echo_t L10N_USAGE_SEC_OPTIONS "Options:"
   usage_opt "-c, --config FILE"             L10N_USAGE_OPT_CONFIG          "Load defaults from a config file (see vps.conf.example)"
+  usage_opt "    --preset NAME|FILE|URL"    L10N_USAGE_OPT_PRESET          "Load preset from preset/ (e.g. recommended), file, or URL"
+  usage_opt "    --preset-base-url URL"     L10N_USAGE_OPT_PRESET_BASE_URL "Base URL or directory for <name>.conf presets"
   usage_opt "    --non-interactive"         L10N_USAGE_OPT_NON_INTERACTIVE "Use config/flags/defaults without prompting"
   usage_opt "    --dry-run"                 L10N_USAGE_OPT_DRY_RUN         "Print resolved configuration and exit without changes"
   usage_opt "    --lang CODE"               L10N_USAGE_OPT_LANG            "UI language pack code (e.g. en, zh-cn; default: prompt/en)"
@@ -922,7 +1014,7 @@ usage() {
   usage_opt "    --no-fetch-tool"           L10N_USAGE_OPT_NO_FETCH_TOOL   "Skip installing fastfetch/neofetch"
   usage_opt "    --no-unattended"           L10N_USAGE_OPT_NO_UNATTENDED   "Skip unattended-upgrades configuration"
   usage_opt "    --no-auto-reboot"          L10N_USAGE_OPT_NO_AUTO_REBOOT  "Disable automatic reboot after unattended upgrades"
-  usage_opt "    --upgrade-tz TZ"           L10N_USAGE_OPT_UPGRADE_TZ      "Reference timezone for upgrade window (default: Asia/Tokyo)"
+  usage_opt "    --upgrade-tz TZ"           L10N_USAGE_OPT_UPGRADE_TZ      "Reference timezone for upgrade window (default: Asia/Singapore)"
   usage_opt "    --upgrade-start HH:MM"     L10N_USAGE_OPT_UPGRADE_START   "Unattended upgrade start time in upgrade-tz (default: 04:00)"
   usage_opt "    --upgrade-delay MIN"       L10N_USAGE_OPT_UPGRADE_DELAY   "Random delay in minutes (default: 60)"
   usage_opt "    --reboot-time HH:MM"       L10N_USAGE_OPT_REBOOT_TIME     "Auto-reboot time in upgrade-tz (default: 05:30)"
@@ -945,8 +1037,8 @@ usage() {
 }
 
 parse_args() {
-  # Pre-scan for --lang/--lang-base-url/--config so CLI flags override config and messages localize early.
-  local cli_lang="" cli_lang_base=""
+  # Pre-scan for --lang/--preset/--config so CLI flags override preset/config and messages localize early.
+  local cli_lang="" cli_lang_base="" cli_preset_base=""
   local args=("$@")
   for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[$i]}" in
@@ -957,6 +1049,22 @@ parse_args() {
         ;;
       --config=*)
         CONFIG_FILE="${args[$i]#*=}"
+        ;;
+      --preset)
+        (( i + 1 < ${#args[@]} )) || die_t L10N_ERR_ARG_PRESET "--preset requires a preset name, file path, or URL"
+        PRESET_NAME="${args[$((i + 1))]}"
+        ((++i))
+        ;;
+      --preset=*)
+        PRESET_NAME="${args[$i]#*=}"
+        ;;
+      --preset-base-url)
+        (( i + 1 < ${#args[@]} )) || die_t L10N_ERR_ARG_PRESET_BASE "--preset-base-url requires a URL or directory path"
+        cli_preset_base="${args[$((i + 1))]}"
+        ((++i))
+        ;;
+      --preset-base-url=*)
+        cli_preset_base="${args[$i]#*=}"
         ;;
       --lang)
         (( i + 1 < ${#args[@]} )) || die_t L10N_ERR_ARG_LANG "--lang requires a language code"
@@ -978,13 +1086,20 @@ parse_args() {
   done
 
   [[ -n "$cli_lang_base" ]] && LANG_BASE_URL="$cli_lang_base"
+  [[ -n "$cli_preset_base" ]] && PRESET_BASE_URL="$cli_preset_base"
   [[ -n "$cli_lang" ]] && load_language_pack "$cli_lang"
+
+  if [[ -n "$PRESET_NAME" ]]; then
+    load_preset "$PRESET_NAME"
+    [[ -n "$cli_preset_base" ]] && PRESET_BASE_URL="$cli_preset_base"
+  fi
 
   if [[ -n "$CONFIG_FILE" ]]; then
     load_config_file "$CONFIG_FILE"
   fi
 
   [[ -n "$cli_lang_base" ]] && LANG_BASE_URL="$cli_lang_base"
+  [[ -n "$cli_preset_base" ]] && PRESET_BASE_URL="$cli_preset_base"
   [[ -n "$cli_lang" ]] && UI_LANG="$cli_lang"
 
   if [[ -n "$UI_LANG" ]]; then
@@ -999,11 +1114,20 @@ parse_args() {
     case "$1" in
       -c|--config) shift 2 ;;
       --config=*) shift ;;
+      --preset) shift 2 ;;
+      --preset=*) shift ;;
+      --preset-base-url) shift 2 ;;
+      --preset-base-url=*) shift ;;
       --lang) shift 2 ;;
       --lang=*) shift ;;
       --lang-base-url) shift 2 ;;
       --lang-base-url=*) shift ;;
-      --non-interactive) INTERACTIVE="false"; shift ;;
+      --non-interactive)
+        INTERACTIVE="false"
+        PROMPT_ADMIN_PASSWORD="false"
+        PROMPT_MISSING_SSH_KEY="false"
+        shift
+        ;;
       --dry-run) DRY_RUN="true"; shift ;;
       --user) ADMIN_USER="$2"; shift 2 ;;
       --password|--password=*)
@@ -1109,7 +1233,7 @@ discover_or_prompt_ssh_keys() {
     fi
   else
     warn_t L10N_WARN_NO_SSH_KEYS "No existing SSH public key found in /root/.ssh/authorized_keys."
-    if [[ "$INTERACTIVE" == "true" ]]; then
+    if [[ "$INTERACTIVE" == "true" ]] || [[ "$PROMPT_MISSING_SSH_KEY" == "true" && -t 0 ]]; then
       found_keys="$(prompt_paste_pubkey)"
     elif [[ "$DISABLE_PASSWORD_AUTH" == "true" ]]; then
       die_t L10N_ERR_NO_PUBKEY_NONINTERACTIVE "No SSH public key found and running non-interactively; provide --pubkey to safely disable password login."
@@ -1137,17 +1261,7 @@ prompt_paste_pubkey() {
   printf '%s' "$keys"
 }
 
-gather_interactive_options() {
-  step_t L10N_STEP_INTERACTIVE_CONFIG "Interactive Configuration"
-
-  while true; do
-    prompt_val_t ADMIN_USER "$ADMIN_USER" L10N_PROMPT_ADMIN_USER "Admin sudo username"
-    validate_username "$ADMIN_USER" && break
-    warn_t L10N_WARN_INVALID_USERNAME "Invalid username '{1}' (lowercase alphanumeric/underscore/hyphen, not root)." "$ADMIN_USER"
-  done
-
-  prompt_bool_t ADMIN_NOPASSWD "$ADMIN_NOPASSWD" L10N_PROMPT_ADMIN_NOPASSWD "Grant passwordless sudo (NOPASSWD) to '{1}'?" "$ADMIN_USER"
-
+prompt_admin_password_if_needed() {
   if [[ -z "$ADMIN_PASSWORD" ]]; then
     local set_pw="false"
     local pw_required="false"
@@ -1165,6 +1279,20 @@ gather_interactive_options() {
       die_t L10N_ERR_NOPASSWD_NEEDS_PW "Cannot disable NOPASSWD sudo for '{1}' without a password." "$ADMIN_USER"
     fi
   fi
+}
+
+gather_interactive_options() {
+  step_t L10N_STEP_INTERACTIVE_CONFIG "Interactive Configuration"
+
+  while true; do
+    prompt_val_t ADMIN_USER "$ADMIN_USER" L10N_PROMPT_ADMIN_USER "Admin sudo username"
+    validate_username "$ADMIN_USER" && break
+    warn_t L10N_WARN_INVALID_USERNAME "Invalid username '{1}' (lowercase alphanumeric/underscore/hyphen, not root)." "$ADMIN_USER"
+  done
+
+  prompt_bool_t ADMIN_NOPASSWD "$ADMIN_NOPASSWD" L10N_PROMPT_ADMIN_NOPASSWD "Grant passwordless sudo (NOPASSWD) to '{1}'?" "$ADMIN_USER"
+
+  prompt_admin_password_if_needed
 
   prompt_bool_t CREATE_DEPLOY_USER "$CREATE_DEPLOY_USER" L10N_PROMPT_CREATE_DEPLOY "Create a non-privileged deploy user (no sudo)?"
   if [[ "$CREATE_DEPLOY_USER" == "true" ]]; then
@@ -1239,7 +1367,7 @@ gather_interactive_options() {
   if [[ "$ENABLE_UNATTENDED" == "true" ]]; then
     prompt_bool_t UNATTENDED_ALL_ORIGINS "$UNATTENDED_ALL_ORIGINS" L10N_PROMPT_UNATTENDED_ORIGINS "Include non-security updates (origin=*)?"
     prompt_bool_t UNATTENDED_AUTO_REBOOT "$UNATTENDED_AUTO_REBOOT" L10N_PROMPT_AUTO_REBOOT "Enable automatic reboot when required?"
-    prompt_val_t UPGRADE_WINDOW_TZ "$UPGRADE_WINDOW_TZ" L10N_PROMPT_UPGRADE_WINDOW_TZ "Reference timezone for upgrade window (e.g. Asia/Tokyo for UTC+9, or local)"
+    prompt_val_t UPGRADE_WINDOW_TZ "$UPGRADE_WINDOW_TZ" L10N_PROMPT_UPGRADE_WINDOW_TZ "Reference timezone for upgrade window (e.g. Asia/Singapore for UTC+8, or local)"
     prompt_val_t UPGRADE_START_HHMM "$UPGRADE_START_HHMM" L10N_PROMPT_UPGRADE_START "Unattended upgrade start time (HH:MM in {1})" "$UPGRADE_WINDOW_TZ"
     prompt_val_t UPGRADE_RANDOM_MIN "$UPGRADE_RANDOM_MIN" L10N_PROMPT_UPGRADE_DELAY "Randomized delay in minutes"
     if [[ "$UNATTENDED_AUTO_REBOOT" == "true" ]]; then
@@ -1287,7 +1415,47 @@ gather_interactive_options() {
   prompt_bool_t ENABLE_NTP "$ENABLE_NTP" L10N_PROMPT_ENABLE_NTP "Enable systemd-timesyncd NTP time sync?"
 }
 
+validate_bool_settings() {
+  local _vbs_var _vbs_norm
+  for _vbs_var in \
+    ADMIN_NOPASSWD \
+    CREATE_DEPLOY_USER \
+    DEPLOY_SHARE_SSH_KEY \
+    DISABLE_PASSWORD_AUTH \
+    ENABLE_FAIL2BAN \
+    RUN_APT_UPGRADE \
+    APT_DIST_UPGRADE \
+    INSTALL_COMMON_TOOLS \
+    INSTALL_FETCH_TOOL \
+    ENABLE_UNATTENDED \
+    UNATTENDED_ALL_ORIGINS \
+    UNATTENDED_AUTO_REBOOT \
+    UNATTENDED_REBOOT_WITH_USERS \
+    ENABLE_BBR \
+    ENABLE_TCP_BUFFER_TUNING \
+    ENABLE_LOG_LIMITS \
+    ENABLE_NTP \
+    INTERACTIVE \
+    PROMPT_ADMIN_PASSWORD \
+    PROMPT_MISSING_SSH_KEY \
+    DRY_RUN; do
+    if ! _vbs_norm="$(normalize_bool "${!_vbs_var}")"; then
+      die_t L10N_ERR_VAL_BOOL "Invalid {1}: {2} (expected true or false)" "$_vbs_var" "${!_vbs_var}"
+    fi
+    printf -v "$_vbs_var" '%s' "$_vbs_norm"
+  done
+
+  if [[ "${AUTO_TIMEZONE,,}" == "ask" ]]; then
+    AUTO_TIMEZONE="ask"
+  elif _vbs_norm="$(normalize_bool "$AUTO_TIMEZONE")"; then
+    AUTO_TIMEZONE="$_vbs_norm"
+  else
+    die_t L10N_ERR_VAL_AUTO_TIMEZONE "Invalid AUTO_TIMEZONE: {1} (expected ask, true, or false)" "$AUTO_TIMEZONE"
+  fi
+}
+
 validate_all_inputs() {
+  validate_bool_settings
   validate_username "$ADMIN_USER" || die_t L10N_ERR_VAL_ADMIN_USER "Invalid ADMIN_USER: {1}" "$ADMIN_USER"
   if [[ "$CREATE_DEPLOY_USER" == "true" ]]; then
     validate_username "$DEPLOY_USER" || die_t L10N_ERR_VAL_DEPLOY_USER "Invalid DEPLOY_USER: {1}" "$DEPLOY_USER"
@@ -2066,7 +2234,7 @@ save_non_secret_config() {
     UPGRADE_START_HHMM UPGRADE_RANDOM_MIN REBOOT_HHMM ENABLE_BBR QDISC_ALGO
     ENABLE_TCP_BUFFER_TUNING SWAP_SIZE SWAPPINESS ENABLE_ZRAM ZRAM_FRACTION
     ZRAM_MAX_SIZE ZRAM_ALGO ENABLE_LOG_LIMITS JOURNAL_MAX_USE JOURNAL_MAX_FILE
-    JOURNAL_RUNTIME_MAX TIMEZONE AUTO_TIMEZONE ENABLE_NTP UI_LANG LANG_BASE_URL
+    JOURNAL_RUNTIME_MAX TIMEZONE AUTO_TIMEZONE ENABLE_NTP UI_LANG LANG_BASE_URL PRESET_BASE_URL
   )
   (
     umask 077
@@ -2196,10 +2364,15 @@ print_verification_report() {
 # ==============================================================================
 main() {
   parse_args "$@"
+  validate_bool_settings
   [[ -z "$ADMIN_USER" ]] && ADMIN_USER="$(detect_default_admin_user)"
 
   if [[ "$DRY_RUN" != "true" && "$EUID" -ne 0 ]]; then
     die_t L10N_ERR_NEED_ROOT "Please run as root (e.g. sudo bash {1})." "$0"
+  fi
+
+  if [[ -n "$LOADED_PRESET_SOURCE" ]]; then
+    info_t L10N_INFO_PRESET_LOADED "Loaded preset '{1}' ({2})." "$PRESET_NAME" "$LOADED_PRESET_SOURCE"
   fi
 
   if [[ "$INTERACTIVE" == "true" ]]; then
@@ -2208,6 +2381,13 @@ main() {
     gather_interactive_options
   else
     [[ -z "$UI_LANG" ]] && UI_LANG="en"
+    if [[ "$PROMPT_ADMIN_PASSWORD" == "true" && -z "$ADMIN_PASSWORD" ]]; then
+      if [[ -t 0 ]]; then
+        prompt_admin_password_if_needed
+      elif [[ "$DRY_RUN" != "true" ]]; then
+        die_t L10N_ERR_NEED_TTY "Interactive mode requires a TTY (pass --non-interactive for automated runs)."
+      fi
+    fi
     discover_or_prompt_ssh_keys
     if [[ "$AUTO_TIMEZONE" == "true" ]]; then
       detect_timezone_by_ip || warn_t L10N_WARN_GEOIP_FALLBACK "Falling back to configured TIMEZONE={1}." "$TIMEZONE"
