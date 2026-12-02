@@ -1500,7 +1500,13 @@
         }
       }
 
-      function applyLanguage(lang) {
+      function resolveInitialLang() {
+        const raw = (new URLSearchParams(window.location.search).get("lang") || "").trim().toLowerCase().replace(/_/g, "-");
+        if (raw === "zh" || raw === "zh-cn" || raw === "zh-hans") return "zh-cn";
+        return Object.prototype.hasOwnProperty.call(I18N, raw) ? raw : "en";
+      }
+
+      function applyLanguage(lang, syncUrl) {
         currentLang = lang;
         document.documentElement.lang = lang === "zh-cn" ? "zh-CN" : "en";
         const dict = I18N[lang];
@@ -1522,6 +1528,15 @@
         document.getElementById("ctaDocsBtn").href = readmeUrl;
         document.getElementById("readmeFileLink").href = readmeUrl;
         document.getElementById("readmeFileName").textContent = lang === "zh-cn" ? "README.zh-CN.md" : "README.md";
+
+        if (syncUrl !== false) {
+          try {
+            const url = new URL(window.location.href);
+            if (lang === "en") url.searchParams.delete("lang");
+            else url.searchParams.set("lang", lang);
+            history.replaceState(null, "", url.pathname + url.search + url.hash);
+          } catch (e) {}
+        }
 
         renderHeroTab(currentTab);
         updateBuilder();
@@ -1800,7 +1815,12 @@
       });
 
       initOperatorTimezone();
-      updateBuilder();
+      const initialLang = resolveInitialLang();
+      if (initialLang !== "en") {
+        applyLanguage(initialLang, false);
+      } else {
+        updateBuilder();
+      }
     })();
   </script>
 </body>

@@ -6,10 +6,10 @@ Reproducible setup script for fresh Debian (12/13+) and Ubuntu (22.04/24.04+) VP
 
 ## Files
 
-- [`index.html`](./index.html) — Showcase landing page and interactive CLI command builder hosted on Cloudflare Pages (`https://vps-bootstrap.pages.dev`).
+- [`index.html`](./index.html) — Bilingual showcase landing page and interactive CLI command builder hosted on Cloudflare Pages (`https://vps-bootstrap.pages.dev`, supports `?lang=zh-cn` / `?lang=en`).
 - [`vps-setup.sh`](./vps-setup.sh) — Main interactive/configurable provisioning script (runs on the VPS as `root` or via `sudo`; `--dry-run` can also run unprivileged).
-- [`preset/`](./preset) — Ready-to-use presets fetched dynamically via `--preset` (e.g. [`recommended.conf`](./preset/recommended.conf)).
-- [`lang/`](./lang) — Optional localization packs (loaded from local `./lang/` when alongside `vps-setup.sh` or fetched dynamically from `LANG_BASE_URL`, e.g. [`zh-cn.lang`](./lang/zh-cn.lang)); defaults to built-in English.
+- [`preset/`](./preset) — Ready-to-use presets (loaded from local `./preset/` when alongside `vps-setup.sh` under default `PRESET_BASE_URL`, or fetched dynamically via `--preset`, e.g. [`recommended.conf`](./preset/recommended.conf)).
+- [`lang/`](./lang) — Optional localization packs (loaded from local `./lang/` when alongside `vps-setup.sh` under default `LANG_BASE_URL`, or fetched dynamically from `LANG_BASE_URL`, e.g. [`zh-cn.lang`](./lang/zh-cn.lang)); defaults to built-in English.
 - [`vps.conf.example`](./vps.conf.example) — Template configuration file for repeatable runs.
 - [`deploy-vps.ps1`](./deploy-vps.ps1) — Windows PowerShell helper that normalizes line endings, uploads `vps-setup.sh` (and optional config), executes it over `ssh -t` (supporting interactive prompts, `-NonInteractive`, `-DryRun`, `-Port`, `-ExtraArgs`, etc.), and cleans up local and remote temporary files on exit.
 
@@ -45,7 +45,7 @@ sudo bash vps-setup.sh
 
 ## Quick Start (From Windows)
 
-### 1. Interactive mode (prompts with defaults, detects `/root/.ssh/authorized_keys` or asks you to paste a public key)
+### 1. Interactive mode (prompts with defaults, detects `SUDO_USER`'s `~/.ssh/authorized_keys` or `/root/.ssh/authorized_keys`, or asks you to paste a public key)
 
 ```powershell
 # Using an IP/hostname + key:
@@ -61,7 +61,7 @@ If your fresh VPS only has a `root` password so far (no SSH key installed yet), 
 .\deploy-vps.ps1 -TargetHost 203.0.113.10 -User root
 ```
 
-When `vps-setup.sh` runs, it checks `/root/.ssh/authorized_keys`. If no valid public key is found, it prompts you to paste one (and validates it with `ssh-keygen` before disabling password authentication).
+When `vps-setup.sh` runs, it checks `SUDO_USER`'s `~/.ssh/authorized_keys` (when invoked via `sudo`) and `/root/.ssh/authorized_keys`. If no valid public key is found, it prompts you to paste one (and validates it with `ssh-keygen` before disabling password authentication).
 
 ### 2. Reusable config mode (for multiple VPSes)
 
@@ -71,7 +71,7 @@ Copy `vps.conf.example` to `vps.conf`, edit your defaults, and run:
 # Interactive review with your config as defaults:
 .\deploy-vps.ps1 -TargetHost 203.0.113.10 -Config .\vps.conf
 
-# Fully unattended (requires key in /root/.ssh/authorized_keys or SSH_PUBLIC_KEY set):
+# Fully unattended (requires an authorized key on the VPS, SSH_PUBLIC_KEY in config, or --pubkey via -ExtraArgs):
 .\deploy-vps.ps1 -TargetHost 203.0.113.10 -Config .\vps.conf -NonInteractive
 
 # Preview resolved plan without making changes:
@@ -114,11 +114,11 @@ Run `bash vps-setup.sh --help` for all supported flags.
   - `none`: Skips firewall setup.
 - **Fail2ban**: Enabled by default for SSH (`backend = systemd`, configurable `bantime`/`findtime`/`maxretry`, automatically sets `nftables[type=multiport]` banaction for `nftables-setup` and `nftables-keep`; disable via `--no-fail2ban`).
 - **Common CLI tools**: Installs `curl`, `wget`, `nano`, `vim`, `tmux`, `htop`, `git`, `unzip`, `ca-certificates`, `jq`, `rsync`, and `lsof` by default (customizable via `--tools` or `--no-common-tools`), plus automatically installs `fastfetch` when available in APT or falls back to `neofetch` (`--no-fetch-tool` to skip).
-- **Unattended upgrades & window conversion**: Supports all origins (`origin=*`), automatic cleanup, automatic reboot, and converting a reference maintenance window (default `04:00`–`05:30` `Asia/Singapore` / UTC+8) into the server's local timezone (default `America/Los_Angeles`).
+- **Unattended upgrades & window conversion**: Supports all origins (`origin=*`), automatic cleanup, automatic reboot, and converting a reference maintenance window (default `04:00`–`05:30` `Asia/Singapore` / UTC+8) into the server's local timezone (default `America/Los_Angeles`) with pre-run DST adjustment.
 - **System tuning**:
   - **Network**: TCP BBR with `fq_codel` by default (switchable to `fq` via `--qdisc fq`) and RAM-tiered TCP buffers (`256M`, `512M`, `1G`, `2G+` tiers) written to `/etc/sysctl.d/99-zzz-network-tuning.conf` so cloud provider sysctls don't overwrite them.
   - **Memory & Swap**: Idempotent disk swap sizing (`--swap 2G`, skipped safely in containers) and Fedora-style compressed RAM swap via `systemd-zram-generator` (with `zram-tools` fallback), defaulting to `lz4` and `min(ram * 1.0, 4096)` (`--zram auto|true|false`, `--zram-fraction 1.0`, `--zram-max 4G`). `vm.swappiness` defaults to `auto` (`60` + `vm.page-cluster=0` when zram is active; `10` when zram is inactive).
   - **Log & disk protection**: Caps `systemd-journald` (`SystemMaxUse=50M`, `SystemMaxFileSize=10M`, `RuntimeMaxUse=20M`), enables `logrotate` compression and `maxsize 10M` on `btmp`/`wtmp`, and caps APT download cache size (`APT::Periodic::MaxSize` when unattended upgrades are enabled, plus `apt-get clean`).
   - **Time & NTP**: Preserves active `chrony` (e.g. on Oracle Cloud) or enables `systemd-timesyncd` on bare/KVM systems while respecting container host-managed clocks.
-- **Presets (`--preset`, `--preset-base-url`)**: Load curated defaults from [`preset/`](./preset) (local `./preset/` when present, `https://vps-bootstrap.pages.dev/preset/` primary, or GitHub Raw fallback), a file path, or a URL—overridable by `--config` and CLI flags. For security, preset files reject password entries (`ADMIN_PASSWORD`, `DEPLOY_PASSWORD`), while local `--config` files continue to accept them. For example, `--preset recommended` ([`recommended.conf`](./preset/recommended.conf)) enables all recommended hardening, tools, BBR, zram, swap, log limits, and online IP timezone detection while only prompting for the admin user's password and (if none is found) an SSH public key.
-- **Localization (`--lang`, `--lang-base-url`)**: Prompts to choose a language interactively (defaulting to built-in English `en`) and defaults to `en` in `--non-interactive` mode. Selecting another language (e.g. `--lang zh-cn`) loads `<lang>.lang` from a local `./lang/` directory beside `vps-setup.sh` when using the default `LANG_BASE_URL`, or fetches `<LANG_BASE_URL>/<lang>.lang` from `https://vps-bootstrap.pages.dev/lang/` (falling back to GitHub Raw if unavailable) and parses it safely without shell execution, falling back to English if unavailable. Override `LANG_BASE_URL` for GitHub mirrors, custom CDNs, or a local directory.
+- **Presets (`--preset`, `--preset-base-url`)**: Load curated defaults from [`preset/`](./preset) (local `./preset/` when present under the default `PRESET_BASE_URL`, `https://vps-bootstrap.pages.dev/preset/` primary, or GitHub Raw fallback), a file path, or a URL—overridable by `--config` and CLI flags. For security, preset files reject password entries (`ADMIN_PASSWORD`, `DEPLOY_PASSWORD`), while local `--config` files continue to accept them. For example, `--preset recommended` ([`recommended.conf`](./preset/recommended.conf)) sets `INTERACTIVE="false"` and enables all recommended hardening, tools, BBR, zram, swap, log limits, and online IP timezone detection while only prompting for the admin user's password and (if none is found) an SSH public key (add `--non-interactive` or `--password-file` for headless runs, and `--lang zh-cn` for localized output).
+- **Localization (`--lang`, `--lang-base-url`)**: Prompts to choose a language interactively (defaulting to built-in English `en`) and defaults to `en` when `INTERACTIVE="false"` (e.g. `--non-interactive` or `--preset recommended`). Selecting another language (e.g. `--lang zh-cn`) loads `<lang>.lang` from a local `./lang/` directory beside `vps-setup.sh` when using the default `LANG_BASE_URL`, or fetches `<LANG_BASE_URL>/<lang>.lang` from `https://vps-bootstrap.pages.dev/lang/` (falling back to GitHub Raw if unavailable) and parses it safely without shell execution, falling back to English if unavailable. Override `LANG_BASE_URL` for GitHub mirrors, custom CDNs, or a local directory.
