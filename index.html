@@ -1,0 +1,1262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Reproducible Debian 12/13+ and Ubuntu 22.04/24.04+ VPS bootstrap and hardening script with interactive prompts, SSH hardening, firewall, Fail2ban, unattended upgrades, BBR, zram, and localization.">
+  <meta name="theme-color" content="#0b1017">
+  <title>vps-bootstrap — Reproducible Debian &amp; Ubuntu VPS Hardening</title>
+  <style>
+    :root {
+      --bg: #0b1017;
+      --bg-elev: #111824;
+      --bg-card: #131c29;
+      --bg-code: #080c12;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(56, 189, 248, 0.35);
+      --text: #e2e8f0;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      --accent: #22d3ee;
+      --accent-2: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --shadow: 0 18px 48px rgba(0, 0, 0, 0.42);
+      --radius: 14px;
+      --radius-sm: 9px;
+      --mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background:
+        radial-gradient(900px 460px at 14% -4%, rgba(34, 211, 238, 0.12), transparent 65%),
+        radial-gradient(800px 420px at 88% 2%, rgba(52, 211, 153, 0.09), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    code, pre { font-family: var(--mono); }
+
+    .container {
+      width: min(1140px, calc(100% - 2rem));
+      margin: 0 auto;
+    }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: rgba(11, 16, 23, 0.82);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      min-height: 64px;
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      font-size: 1.05rem;
+    }
+    .brand-mark {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.2), rgba(52, 211, 153, 0.2));
+      border: 1px solid var(--border-strong);
+      color: var(--accent);
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      font-weight: 700;
+    }
+    .nav {
+      display: flex;
+      align-items: center;
+      gap: 1.25rem;
+      font-size: 0.92rem;
+      color: var(--text-muted);
+    }
+    .nav a:hover { color: var(--text); }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.6rem;
+    }
+    .lang-switch {
+      display: inline-flex;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px;
+    }
+    .lang-btn {
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.82rem;
+      padding: 0.28rem 0.7rem;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .lang-btn.active {
+      background: rgba(34, 211, 238, 0.16);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .gh-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.4rem 0.85rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      font-size: 0.85rem;
+      color: var(--text);
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .gh-btn:hover {
+      border-color: var(--border-strong);
+      background: var(--bg-card);
+    }
+
+    /* Hero */
+    .hero {
+      padding: 4.5rem 0 3rem;
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 2.2rem;
+      align-items: center;
+    }
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 1.15rem;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      padding: 0.28rem 0.72rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: rgba(19, 28, 41, 0.75);
+      color: var(--text-muted);
+      font-size: 0.8rem;
+      font-family: var(--mono);
+    }
+    .badge-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent-2);
+      box-shadow: 0 0 10px rgba(52, 211, 153, 0.7);
+    }
+    h1 {
+      margin: 0 0 1rem;
+      font-size: clamp(2rem, 4vw, 3.05rem);
+      line-height: 1.14;
+      letter-spacing: -0.03em;
+    }
+    .grad-text {
+      background: linear-gradient(120deg, #f8fafc 20%, var(--accent) 65%, var(--accent-2) 100%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero-lead {
+      margin: 0 0 1.65rem;
+      color: var(--text-muted);
+      font-size: 1.05rem;
+      max-width: 56ch;
+    }
+    .hero-cta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      padding: 0.68rem 1.15rem;
+      border-radius: var(--radius-sm);
+      font-size: 0.92rem;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    .btn:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+    .btn-primary {
+      background: linear-gradient(135deg, rgba(34, 211, 238, 0.18), rgba(52, 211, 153, 0.16));
+      border-color: var(--border-strong);
+      color: #f8fafc;
+    }
+
+    /* Terminal Quickstart Card */
+    .term-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+    .term-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.7rem 0.9rem;
+      border-bottom: 1px solid var(--border);
+      background: rgba(8, 12, 18, 0.75);
+      flex-wrap: wrap;
+    }
+    .term-tabs {
+      display: flex;
+      gap: 0.35rem;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--text-muted);
+      font: inherit;
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 0.3rem 0.65rem;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: rgba(34, 211, 238, 0.14);
+      border-color: rgba(34, 211, 238, 0.32);
+      color: var(--accent);
+    }
+    .copy-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--text);
+      font: inherit;
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 0.3rem 0.7rem;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--border-strong); color: var(--accent); }
+    .term-body {
+      padding: 1rem 1.1rem;
+      background: var(--bg-code);
+    }
+    .term-note {
+      font-size: 0.8rem;
+      color: var(--text-dim);
+      margin-bottom: 0.55rem;
+    }
+    .code-line {
+      margin: 0;
+      font-size: 0.86rem;
+      color: #e2e8f0;
+      white-space: pre-wrap;
+      word-break: break-all;
+      line-height: 1.55;
+    }
+    .prompt-sigil { color: var(--accent-2); user-select: none; }
+    .term-foot {
+      padding: 0.65rem 1rem;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.85rem;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      background: rgba(17, 24, 36, 0.65);
+    }
+    .term-foot a { color: var(--accent); }
+    .term-foot a:hover { text-decoration: underline; }
+
+    /* Sections */
+    section { padding: 2.75rem 0; }
+    .sec-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1rem;
+      margin-bottom: 1.4rem;
+      flex-wrap: wrap;
+    }
+    h2 {
+      margin: 0;
+      font-size: 1.55rem;
+      letter-spacing: -0.02em;
+    }
+    .sec-sub {
+      margin: 0.25rem 0 0;
+      color: var(--text-muted);
+      font-size: 0.95rem;
+    }
+
+    /* Pipeline */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 0.6rem;
+    }
+    .pipe-step {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.72rem 0.78rem;
+      font-size: 0.82rem;
+    }
+    .pipe-num {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--accent);
+      display: block;
+      margin-bottom: 0.18rem;
+    }
+    .pipe-name { font-weight: 600; color: var(--text); }
+
+    /* Feature Grid */
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1rem;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem;
+      transition: border-color 0.15s ease, transform 0.15s ease;
+    }
+    .card:hover { border-color: rgba(148, 163, 184, 0.34); transform: translateY(-2px); }
+    .card-tag {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      color: var(--accent);
+      background: rgba(34, 211, 238, 0.1);
+      border: 1px solid rgba(34, 211, 238, 0.22);
+      border-radius: 6px;
+      padding: 0.15rem 0.48rem;
+      margin-bottom: 0.7rem;
+    }
+    .card h3 {
+      margin: 0 0 0.45rem;
+      font-size: 1.05rem;
+      letter-spacing: -0.01em;
+    }
+    .card p {
+      margin: 0;
+      color: var(--text-muted);
+      font-size: 0.9rem;
+    }
+    .card code {
+      font-size: 0.82em;
+      color: #cbd5e1;
+      background: rgba(8, 12, 18, 0.75);
+      padding: 0.1rem 0.32rem;
+      border-radius: 4px;
+    }
+
+    /* Builder */
+    .builder-wrap {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.35rem;
+      box-shadow: var(--shadow);
+    }
+    .builder-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0.9rem;
+      margin-bottom: 1.15rem;
+    }
+    .field label {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-bottom: 0.35rem;
+      font-weight: 600;
+    }
+    .field select,
+    .field input[type="text"],
+    .field input[type="number"] {
+      width: 100%;
+      background: var(--bg-code);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.5rem 0.65rem;
+      font: inherit;
+      font-size: 0.86rem;
+      outline: none;
+    }
+    .field select:focus,
+    .field input:focus { border-color: var(--accent); }
+    .field-error {
+      font-size: 0.76rem;
+      color: var(--warn);
+      margin-top: 0.28rem;
+      min-height: 1em;
+    }
+    .toggles-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem 1.25rem;
+      margin-bottom: 1.15rem;
+      padding-top: 0.25rem;
+    }
+    .chk {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-size: 0.87rem;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .chk input { accent-color: var(--accent); width: 15px; height: 15px; }
+    .builder-out {
+      background: var(--bg-code);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.95rem 1rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .builder-out pre {
+      margin: 0;
+      font-size: 0.86rem;
+      white-space: pre-wrap;
+      word-break: break-all;
+      color: #f1f5f9;
+    }
+
+    /* Table & Files */
+    .split-2 {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 1.25rem;
+      align-items: start;
+    }
+    .table-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.87rem;
+      text-align: left;
+    }
+    th, td {
+      padding: 0.75rem 0.95rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      color: var(--text-muted);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      background: rgba(8, 12, 18, 0.55);
+    }
+    tr:last-child td { border-bottom: 0; }
+    td code { color: var(--accent); font-size: 0.84rem; }
+
+    .files-list {
+      display: grid;
+      gap: 0.7rem;
+    }
+    .file-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 0.85rem 1rem;
+      transition: border-color 0.15s ease;
+    }
+    .file-item:hover { border-color: var(--border-strong); }
+    .file-name {
+      font-family: var(--mono);
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--accent);
+    }
+    .file-desc {
+      font-size: 0.83rem;
+      color: var(--text-muted);
+      margin-top: 0.15rem;
+    }
+    .file-arrow {
+      font-family: var(--mono);
+      color: var(--text-dim);
+      font-size: 0.9rem;
+    }
+
+    footer {
+      margin-top: 2rem;
+      border-top: 1px solid var(--border);
+      padding: 1.75rem 0 2.5rem;
+      color: var(--text-dim);
+      font-size: 0.86rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    footer a:hover { color: var(--text); }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: #0f172a;
+      color: var(--accent-2);
+      border: 1px solid rgba(52, 211, 153, 0.45);
+      padding: 0.55rem 0.95rem;
+      border-radius: 9px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      box-shadow: var(--shadow);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.18s ease, transform 0.18s ease;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    @media (max-width: 980px) {
+      .hero { grid-template-columns: 1fr; padding-top: 2.8rem; }
+      .pipeline { grid-template-columns: repeat(3, 1fr); }
+      .grid-3 { grid-template-columns: repeat(2, 1fr); }
+      .builder-grid { grid-template-columns: repeat(2, 1fr); }
+      .split-2 { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 640px) {
+      .nav { display: none; }
+      .pipeline { grid-template-columns: repeat(2, 1fr); }
+      .grid-3, .builder-grid { grid-template-columns: 1fr; }
+      .builder-out { flex-direction: column; align-items: stretch; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="#">
+        <span class="brand-mark">&gt;_</span>
+        <span>vps-bootstrap</span>
+      </a>
+      <nav class="nav" aria-label="Primary">
+        <a href="#pipeline" data-i18n="nav_pipeline">Pipeline</a>
+        <a href="#features" data-i18n="nav_features">Features</a>
+        <a href="#builder" data-i18n="nav_builder">Command Builder</a>
+        <a href="#reference" data-i18n="nav_files">Files &amp; Tuning</a>
+      </nav>
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang-toggle="en">EN</button>
+          <button type="button" class="lang-btn" data-lang-toggle="zh-cn">简体中文</button>
+        </div>
+        <a class="gh-btn" href="https://github.com/SodaWithoutSparkles/vps-bootstrap" target="_blank" rel="noopener noreferrer">
+          <span>GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="hero">
+      <div>
+        <div class="badge-row">
+          <span class="badge"><span class="badge-dot"></span>Debian 12/13+ &amp; Ubuntu 22.04/24.04+</span>
+          <span class="badge" data-i18n="badge_mode">Interactive · Config · Dry-Run</span>
+          <span class="badge">MIT</span>
+        </div>
+        <h1>
+          <span class="grad-text" data-i18n="hero_title">Reproducible VPS Bootstrap &amp; Hardening</span>
+        </h1>
+        <p class="hero-lead" data-i18n="hero_lead">
+          One audited Bash entrypoint to provision fresh Debian and Ubuntu servers: sudo &amp; deploy users, first-match-wins SSH hardening, UFW or nftables, Fail2ban, DST-aware unattended upgrades, BBR, zram, and journald caps.
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="#builder" data-i18n="cta_builder">Customize Command</a>
+          <a class="btn" href="./vps-setup.sh" data-i18n="cta_script">View vps-setup.sh</a>
+          <a class="btn" href="https://github.com/SodaWithoutSparkles/vps-bootstrap/blob/main/README.md" target="_blank" rel="noopener noreferrer" data-i18n="cta_docs">Read Docs</a>
+        </div>
+      </div>
+
+      <div class="term-card" aria-label="Quick Start">
+        <div class="term-head">
+          <div class="term-tabs" role="tablist">
+            <button type="button" class="tab-btn active" data-tab="cloudflare">Cloudflare</button>
+            <button type="button" class="tab-btn" data-tab="github">GitHub Raw</button>
+            <button type="button" class="tab-btn" data-tab="inspect" data-i18n="tab_inspect">Download</button>
+            <button type="button" class="tab-btn" data-tab="windows">Windows</button>
+          </div>
+          <button type="button" class="copy-btn" id="heroCopyBtn" data-i18n="btn_copy">Copy</button>
+        </div>
+        <div class="term-body">
+          <div class="term-note" id="heroTabNote" data-i18n="note_cloudflare">Run as root on a fresh Debian/Ubuntu VPS (interactive prompts + Cloudflare-hosted lang packs):</div>
+          <pre class="code-line"><span class="prompt-sigil">$ </span><code id="heroCmd">bash &lt;(curl -fsSL 'https://vps-bootstrap.pages.dev/vps-setup.sh')</code></pre>
+        </div>
+        <div class="term-foot">
+          <span data-i18n="foot_endpoints">Direct assets:</span>
+          <a href="./vps-setup.sh">vps-setup.sh</a>
+          <a href="./vps.conf.example">vps.conf.example</a>
+          <a href="./deploy-vps.ps1">deploy-vps.ps1</a>
+          <a href="./lang/zh-cn.lang">lang/zh-cn.lang</a>
+        </div>
+      </div>
+    </section>
+
+    <section id="pipeline">
+      <div class="sec-head">
+        <div>
+          <h2 data-i18n="sec_pipeline_title">Execution Pipeline</h2>
+          <p class="sec-sub" data-i18n="sec_pipeline_sub">Runs in a predictable, idempotent sequence after plan confirmation (or preview with <code>--dry-run</code>).</p>
+        </div>
+      </div>
+      <div class="pipeline">
+        <div class="pipe-step"><span class="pipe-num">01</span><span class="pipe-name" data-i18n="p1">APT &amp; CLI Tools</span></div>
+        <div class="pipe-step"><span class="pipe-num">02</span><span class="pipe-name" data-i18n="p2">Timezone &amp; NTP</span></div>
+        <div class="pipe-step"><span class="pipe-num">03</span><span class="pipe-name" data-i18n="p3">Users &amp; Sudoers</span></div>
+        <div class="pipe-step"><span class="pipe-num">04</span><span class="pipe-name" data-i18n="p4">SSH Hardening</span></div>
+        <div class="pipe-step"><span class="pipe-num">05</span><span class="pipe-name" data-i18n="p5">Firewall</span></div>
+        <div class="pipe-step"><span class="pipe-num">06</span><span class="pipe-name" data-i18n="p6">Fail2ban</span></div>
+        <div class="pipe-step"><span class="pipe-num">07</span><span class="pipe-name" data-i18n="p7">Auto Upgrades</span></div>
+        <div class="pipe-step"><span class="pipe-num">08</span><span class="pipe-name" data-i18n="p8">BBR &amp; TCP Tiers</span></div>
+        <div class="pipe-step"><span class="pipe-num">09</span><span class="pipe-name" data-i18n="p9">Zram Compression</span></div>
+        <div class="pipe-step"><span class="pipe-num">10</span><span class="pipe-name" data-i18n="p10">Disk Swap</span></div>
+        <div class="pipe-step"><span class="pipe-num">11</span><span class="pipe-name" data-i18n="p11">Journald &amp; Logs</span></div>
+        <div class="pipe-step"><span class="pipe-num">12</span><span class="pipe-name" data-i18n="p12">Verify Report</span></div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="sec-head">
+        <div>
+          <h2 data-i18n="sec_features_title">Built for Real Cloud &amp; KVM VPS Environments</h2>
+          <p class="sec-sub" data-i18n="sec_features_sub">Guards against cloud-init drop-in shadowing, provider sysctl overrides, container constraints, and lockout.</p>
+        </div>
+      </div>
+      <div class="grid-3">
+        <article class="card">
+          <span class="card-tag">SSH &amp; Users</span>
+          <h3 data-i18n="f1_title">Lockout-Safe SSH Hardening</h3>
+          <p data-i18n="f1_desc">Auto-detects <code>debian</code>/<code>ubuntu</code> admin user and optional <code>deploy</code> user. Validates keys via <code>ssh-keygen</code> before disabling passwords, writes <code>00-vps-hardening.conf</code>, places <code>Include</code> first, updates <code>ssh.socket</code>, and checks <code>sshd -T</code>.</p>
+        </article>
+        <article class="card">
+          <span class="card-tag">Firewall &amp; IPS</span>
+          <h3 data-i18n="f2_title">UFW, nftables &amp; Fail2ban</h3>
+          <p data-i18n="f2_desc">Choose <code>ufw</code>, a dual-stack <code>/etc/nftables.conf</code> ruleset (<code>nftables-setup</code>), <code>nftables-keep</code>, or <code>none</code>. Fail2ban uses <code>backend = systemd</code> and switches to <code>nftables[type=multiport]</code> automatically in nftables modes.</p>
+        </article>
+        <article class="card">
+          <span class="card-tag">Maintenance</span>
+          <h3 data-i18n="f3_title">Timezone-Converted Upgrades</h3>
+          <p data-i18n="f3_desc">Configures <code>unattended-upgrades</code> (<code>origin=*</code>, unused kernel cleanup, auto-reboot) and converts your reference window (e.g. <code>04:00</code>–<code>05:30 Asia/Tokyo</code>) into server local time with pre-run DST adjustment.</p>
+        </article>
+        <article class="card">
+          <span class="card-tag">Network</span>
+          <h3 data-i18n="f4_title">BBR &amp; RAM-Tiered TCP</h3>
+          <p data-i18n="f4_desc">Enables TCP BBR with <code>fq_codel</code> (or <code>fq</code>) and scales <code>rmem_max</code>/<code>wmem_max</code>/<code>nf_conntrack_max</code> across four RAM tiers inside <code>99-zzz-network-tuning.conf</code> so provider configs stay overridden.</p>
+        </article>
+        <article class="card">
+          <span class="card-tag">Memory &amp; Disk</span>
+          <h3 data-i18n="f5_title">Zram, Swap &amp; Log Caps</h3>
+          <p data-i18n="f5_desc">Sets up Fedora-style zram (<code>systemd-zram-generator</code> / <code>zram-tools</code>, <code>lz4</code>, <code>min(ram*1.0, 4096)</code>), idempotent swapfile (skipped in containers), smart <code>vm.swappiness</code>, and <code>50M</code> journald + <code>10M</code> logrotate limits.</p>
+        </article>
+        <article class="card">
+          <span class="card-tag">Automation &amp; i18n</span>
+          <h3 data-i18n="f6_title">Config Parser &amp; Lang Packs</h3>
+          <p data-i18n="f6_desc">Parses <code>vps.conf</code> and <code>.lang</code> files without <code>source</code>/<code>eval</code>. Fetches <code>zh-cn.lang</code> from Cloudflare Pages (with GitHub Raw fallback) or local <code>./lang/</code>, plus optional GeoIP timezone detection and <code>chrony</code>-safe NTP.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="builder">
+      <div class="sec-head">
+        <div>
+          <h2 data-i18n="sec_builder_title">Interactive Command Builder</h2>
+          <p class="sec-sub" data-i18n="sec_builder_sub">Generate a tailored command with only the flags you need—defaults stay omitted.</p>
+        </div>
+      </div>
+      <div class="builder-wrap">
+        <div class="builder-grid">
+          <div class="field">
+            <label for="bSource" data-i18n="lbl_source">Execution Source</label>
+            <select id="bSource">
+              <option value="cloudflare" selected>Cloudflare (vps-bootstrap.pages.dev)</option>
+              <option value="github">GitHub Raw</option>
+              <option value="local" data-i18n="opt_local">Local file (sudo bash vps-setup.sh)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bLang" data-i18n="lbl_lang">UI Language (--lang)</label>
+            <select id="bLang">
+              <option value="" selected data-i18n="opt_prompt_en">Prompt interactively / en</option>
+              <option value="en">English (en)</option>
+              <option value="zh-cn">简体中文 (zh-cn)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bUser" data-i18n="lbl_user">Admin User (--user)</label>
+            <input type="text" id="bUser" placeholder="auto (debian / ubuntu)">
+            <div class="field-error" id="errUser"></div>
+          </div>
+          <div class="field">
+            <label for="bPort" data-i18n="lbl_ssh_port">SSH Port (--ssh-port)</label>
+            <input type="number" id="bPort" min="1" max="65535" placeholder="22">
+            <div class="field-error" id="errPort"></div>
+          </div>
+          <div class="field">
+            <label for="bFirewall" data-i18n="lbl_firewall">Firewall (--firewall)</label>
+            <select id="bFirewall">
+              <option value="ufw" selected>ufw (default)</option>
+              <option value="nftables-setup">nftables-setup</option>
+              <option value="nftables-keep">nftables-keep</option>
+              <option value="none">none</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bPorts" data-i18n="lbl_ports">Extra Ports (--ports)</label>
+            <input type="text" id="bPorts" placeholder="80/tcp,443/tcp">
+            <div class="field-error"></div>
+          </div>
+          <div class="field">
+            <label for="bSwap" data-i18n="lbl_swap">Disk Swap (--swap)</label>
+            <select id="bSwap">
+              <option value="2G" selected>2G (default)</option>
+              <option value="1G">1G</option>
+              <option value="4G">4G</option>
+              <option value="512M">512M</option>
+              <option value="0">0 (skip)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bZram" data-i18n="lbl_zram">Zram (--zram)</label>
+            <select id="bZram">
+              <option value="auto" selected>auto (default)</option>
+              <option value="true">true</option>
+              <option value="false">false</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bNet" data-i18n="lbl_net">BBR &amp; Qdisc</label>
+            <select id="bNet">
+              <option value="fq_codel" selected>BBR + fq_codel (default)</option>
+              <option value="fq">BBR + fq (--qdisc fq)</option>
+              <option value="none">Disable BBR (--no-bbr)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bTz" data-i18n="lbl_tz">Timezone</label>
+            <select id="bTz">
+              <option value="" selected data-i18n="opt_tz_default">Prompt / America/Los_Angeles</option>
+              <option value="auto" data-i18n="opt_tz_auto">Auto-detect via IP (--auto-timezone)</option>
+              <option value="UTC">UTC (--timezone UTC)</option>
+              <option value="Asia/Shanghai">Asia/Shanghai</option>
+              <option value="Asia/Tokyo">Asia/Tokyo</option>
+              <option value="America/New_York">America/New_York</option>
+              <option value="Europe/London">Europe/London</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="toggles-row">
+          <label class="chk"><input type="checkbox" id="bNoDeploy"> <span data-i18n="chk_no_deploy">Skip deploy user (<code>--no-deploy-user</code>)</span></label>
+          <label class="chk"><input type="checkbox" id="bNoF2b"> <span data-i18n="chk_no_f2b">Skip Fail2ban (<code>--no-fail2ban</code>)</span></label>
+          <label class="chk"><input type="checkbox" id="bDryRun"> <span data-i18n="chk_dry_run">Preview plan only (<code>--dry-run</code>)</span></label>
+          <label class="chk"><input type="checkbox" id="bNonInt"> <span data-i18n="chk_non_int">Unattended (<code>--non-interactive</code>)</span></label>
+        </div>
+
+        <div class="builder-out">
+          <pre id="builderCmd">bash &lt;(curl -fsSL 'https://vps-bootstrap.pages.dev/vps-setup.sh')</pre>
+          <button type="button" class="copy-btn" id="builderCopyBtn" data-i18n="btn_copy">Copy</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="reference">
+      <div class="split-2">
+        <div>
+          <div class="sec-head">
+            <div>
+              <h2 data-i18n="sec_tiers_title">RAM-Tiered TCP Buffer Profiles</h2>
+              <p class="sec-sub" data-i18n="sec_tiers_sub">Automatically selected from <code>/proc/meminfo</code> and written to <code>99-zzz-network-tuning.conf</code>.</p>
+            </div>
+          </div>
+          <div class="table-box">
+            <table>
+              <thead>
+                <tr>
+                  <th data-i18n="th_ram">Detected RAM</th>
+                  <th data-i18n="th_tier">Tier</th>
+                  <th><code>rmem_max</code></th>
+                  <th><code>wmem_max</code></th>
+                  <th><code>nf_conntrack_max</code></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td>&le; 384 MiB</td><td><code>256M</code></td><td>4 MiB</td><td>4 MiB</td><td>32,768</td></tr>
+                <tr><td>&le; 768 MiB</td><td><code>512M</code></td><td>16 MiB</td><td>8 MiB</td><td>65,536</td></tr>
+                <tr><td>&le; 1536 MiB</td><td><code>1G</code></td><td>32 MiB</td><td>16 MiB</td><td>65,536</td></tr>
+                <tr><td>&gt; 1536 MiB</td><td><code>2G+</code></td><td>64 MiB</td><td>32 MiB</td><td>131,072</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head">
+            <div>
+              <h2 data-i18n="sec_files_title">Project Files &amp; Endpoints</h2>
+              <p class="sec-sub" data-i18n="sec_files_sub">Served directly from Cloudflare Pages and mirrored on GitHub.</p>
+            </div>
+          </div>
+          <div class="files-list">
+            <a class="file-item" href="./vps-setup.sh">
+              <div>
+                <div class="file-name">/vps-setup.sh</div>
+                <div class="file-desc" data-i18n="file_setup">Main Debian/Ubuntu provisioning &amp; hardening script</div>
+              </div>
+              <span class="file-arrow">-&gt;</span>
+            </a>
+            <a class="file-item" href="./lang/zh-cn.lang">
+              <div>
+                <div class="file-name">/lang/zh-cn.lang</div>
+                <div class="file-desc" data-i18n="file_lang">Primary Simplified Chinese localization pack</div>
+              </div>
+              <span class="file-arrow">-&gt;</span>
+            </a>
+            <a class="file-item" href="./vps.conf.example">
+              <div>
+                <div class="file-name">/vps.conf.example</div>
+                <div class="file-desc" data-i18n="file_conf">Reusable config template for multi-VPS runs</div>
+              </div>
+              <span class="file-arrow">-&gt;</span>
+            </a>
+            <a class="file-item" href="./deploy-vps.ps1">
+              <div>
+                <div class="file-name">/deploy-vps.ps1</div>
+                <div class="file-desc" data-i18n="file_ps1">Windows PowerShell SSH/SCP deployment wrapper</div>
+              </div>
+              <span class="file-arrow">-&gt;</span>
+            </a>
+            <a class="file-item" href="https://github.com/SodaWithoutSparkles/vps-bootstrap" target="_blank" rel="noopener noreferrer">
+              <div>
+                <div class="file-name">README.md &amp; README.zh-CN.md</div>
+                <div class="file-desc" data-i18n="file_readme">Full documentation &amp; source repository on GitHub</div>
+              </div>
+              <span class="file-arrow">-&gt;</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container">
+    <div>MIT License &copy; 2026 SodaWithoutSparkles</div>
+    <div>
+      <a href="https://vps-bootstrap.pages.dev/vps-setup.sh">vps-bootstrap.pages.dev</a>
+      &middot;
+      <a href="https://github.com/SodaWithoutSparkles/vps-bootstrap" target="_blank" rel="noopener noreferrer">GitHub</a>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite">Copied!</div>
+
+  <script>
+    (function () {
+      const CLOUDFLARE_URL = "https://vps-bootstrap.pages.dev/vps-setup.sh";
+      const GITHUB_URL = "https://raw.githubusercontent.com/SodaWithoutSparkles/vps-bootstrap/refs/heads/main/vps-setup.sh";
+
+      const I18N = {
+        en: {
+          nav_pipeline: "Pipeline",
+          nav_features: "Features",
+          nav_builder: "Command Builder",
+          nav_files: "Files & Tuning",
+          badge_mode: "Interactive · Config · Dry-Run",
+          hero_title: "Reproducible VPS Bootstrap & Hardening",
+          hero_lead: "One audited Bash entrypoint to provision fresh Debian and Ubuntu servers: sudo & deploy users, first-match-wins SSH hardening, UFW or nftables, Fail2ban, DST-aware unattended upgrades, BBR, zram, and journald caps.",
+          cta_builder: "Customize Command",
+          cta_script: "View vps-setup.sh",
+          cta_docs: "Read Docs",
+          tab_inspect: "Download",
+          btn_copy: "Copy",
+          foot_endpoints: "Direct assets:",
+          note_cloudflare: "Run as root on a fresh Debian/Ubuntu VPS (interactive prompts + Cloudflare-hosted lang packs):",
+          note_github: "Run as root directly from GitHub Raw:",
+          note_inspect: "Download first, review locally, then run as root or via sudo:",
+          note_windows: "Upload and execute from Windows PowerShell (LF conversion + automatic temp cleanup):",
+          sec_pipeline_title: "Execution Pipeline",
+          sec_pipeline_sub: "Runs in a predictable, idempotent sequence after plan confirmation (or preview with <code>--dry-run</code>).",
+          p1: "APT & CLI Tools",
+          p2: "Timezone & NTP",
+          p3: "Users & Sudoers",
+          p4: "SSH Hardening",
+          p5: "Firewall",
+          p6: "Fail2ban",
+          p7: "Auto Upgrades",
+          p8: "BBR & TCP Tiers",
+          p9: "Zram Compression",
+          p10: "Disk Swap",
+          p11: "Journald & Logs",
+          p12: "Verify Report",
+          sec_features_title: "Built for Real Cloud & KVM VPS Environments",
+          sec_features_sub: "Guards against cloud-init drop-in shadowing, provider sysctl overrides, container constraints, and lockout.",
+          f1_title: "Lockout-Safe SSH Hardening",
+          f1_desc: "Auto-detects <code>debian</code>/<code>ubuntu</code> admin user and optional <code>deploy</code> user. Validates keys via <code>ssh-keygen</code> before disabling passwords, writes <code>00-vps-hardening.conf</code>, places <code>Include</code> first, updates <code>ssh.socket</code>, and checks <code>sshd -T</code>.",
+          f2_title: "UFW, nftables & Fail2ban",
+          f2_desc: "Choose <code>ufw</code>, a dual-stack <code>/etc/nftables.conf</code> ruleset (<code>nftables-setup</code>), <code>nftables-keep</code>, or <code>none</code>. Fail2ban uses <code>backend = systemd</code> and switches to <code>nftables[type=multiport]</code> automatically in nftables modes.",
+          f3_title: "Timezone-Converted Upgrades",
+          f3_desc: "Configures <code>unattended-upgrades</code> (<code>origin=*</code>, unused kernel cleanup, auto-reboot) and converts your reference window (e.g. <code>04:00</code>–<code>05:30 Asia/Tokyo</code>) into server local time with pre-run DST adjustment.",
+          f4_title: "BBR & RAM-Tiered TCP",
+          f4_desc: "Enables TCP BBR with <code>fq_codel</code> (or <code>fq</code>) and scales <code>rmem_max</code>/<code>wmem_max</code>/<code>nf_conntrack_max</code> across four RAM tiers inside <code>99-zzz-network-tuning.conf</code> so provider configs stay overridden.",
+          f5_title: "Zram, Swap & Log Caps",
+          f5_desc: "Sets up Fedora-style zram (<code>systemd-zram-generator</code> / <code>zram-tools</code>, <code>lz4</code>, <code>min(ram*1.0, 4096)</code>), idempotent swapfile (skipped in containers), smart <code>vm.swappiness</code>, and <code>50M</code> journald + <code>10M</code> logrotate limits.",
+          f6_title: "Config Parser & Lang Packs",
+          f6_desc: "Parses <code>vps.conf</code> and <code>.lang</code> files without <code>source</code>/<code>eval</code>. Fetches <code>zh-cn.lang</code> from Cloudflare Pages (with GitHub Raw fallback) or local <code>./lang/</code>, plus optional GeoIP timezone detection and <code>chrony</code>-safe NTP.",
+          sec_builder_title: "Interactive Command Builder",
+          sec_builder_sub: "Generate a tailored command with only the flags you need—defaults stay omitted.",
+          lbl_source: "Execution Source",
+          opt_local: "Local file (sudo bash vps-setup.sh)",
+          lbl_lang: "UI Language (--lang)",
+          opt_prompt_en: "Prompt interactively / en",
+          lbl_user: "Admin User (--user)",
+          lbl_ssh_port: "SSH Port (--ssh-port)",
+          lbl_firewall: "Firewall (--firewall)",
+          lbl_ports: "Extra Ports (--ports)",
+          lbl_swap: "Disk Swap (--swap)",
+          lbl_zram: "Zram (--zram)",
+          lbl_net: "BBR & Qdisc",
+          lbl_tz: "Timezone",
+          opt_tz_default: "Prompt / America/Los_Angeles",
+          opt_tz_auto: "Auto-detect via IP (--auto-timezone)",
+          chk_no_deploy: "Skip deploy user (<code>--no-deploy-user</code>)",
+          chk_no_f2b: "Skip Fail2ban (<code>--no-fail2ban</code>)",
+          chk_dry_run: "Preview plan only (<code>--dry-run</code>)",
+          chk_non_int: "Unattended (<code>--non-interactive</code>)",
+          sec_tiers_title: "RAM-Tiered TCP Buffer Profiles",
+          sec_tiers_sub: "Automatically selected from <code>/proc/meminfo</code> and written to <code>99-zzz-network-tuning.conf</code>.",
+          th_ram: "Detected RAM",
+          th_tier: "Tier",
+          sec_files_title: "Project Files & Endpoints",
+          sec_files_sub: "Served directly from Cloudflare Pages and mirrored on GitHub.",
+          file_setup: "Main Debian/Ubuntu provisioning & hardening script",
+          file_lang: "Primary Simplified Chinese localization pack",
+          file_conf: "Reusable config template for multi-VPS runs",
+          file_ps1: "Windows PowerShell SSH/SCP deployment wrapper",
+          file_readme: "Full documentation & source repository on GitHub",
+          err_user: "Use lowercase letters, digits, _ or - (not root).",
+          err_port: "Port must be 1–65535.",
+          toast_copied: "Copied to clipboard"
+        },
+        "zh-cn": {
+          nav_pipeline: "执行流程",
+          nav_features: "核心特性",
+          nav_builder: "命令生成器",
+          nav_files: "文件与调优",
+          badge_mode: "交互式 · 配置文件 · 演练模式",
+          hero_title: "可复现的 VPS 初始化与安全加固",
+          hero_lead: "单一且经过审计的 Bash 入口脚本，为全新 Debian 与 Ubuntu 服务器完成管理员与部署用户创建、优先覆盖的 SSH 加固、UFW/nftables 防火墙、Fail2ban、维护窗口自动更新、BBR、zram 及日志容量限制。",
+          cta_builder: "自定义生成命令",
+          cta_script: "查看 vps-setup.sh",
+          cta_docs: "阅读文档",
+          tab_inspect: "先下载审查",
+          btn_copy: "复制",
+          foot_endpoints: "直链资源：",
+          note_cloudflare: "在全新 Debian/Ubuntu VPS 上以 root 身份运行（支持交互配置与 Cloudflare 托管中文语言包）：",
+          note_github: "从 GitHub Raw 直接以 root 运行：",
+          note_inspect: "先下载到本地检查内容，再以 root 或 sudo 运行：",
+          note_windows: "通过 Windows PowerShell 上传并执行（自动转换 LF 换行并清理临时文件）：",
+          sec_pipeline_title: "执行流水线",
+          sec_pipeline_sub: "在确认配置摘要后按幂等顺序执行（支持先用 <code>--dry-run</code> 演练预览）。",
+          p1: "APT 与常用工具",
+          p2: "时区与 NTP",
+          p3: "用户与 Sudo",
+          p4: "SSH 加固",
+          p5: "防火墙配置",
+          p6: "Fail2ban",
+          p7: "无人值守更新",
+          p8: "BBR 与网络调优",
+          p9: "Zram 内存压缩",
+          p10: "磁盘 Swap",
+          p11: "Journald 日志限制",
+          p12: "验证报告",
+          sec_features_title: "专为云主机与 KVM VPS 实战场景打磨",
+          sec_features_sub: "主动处理 cloud-init 配置覆盖、云厂商默认 sysctl、容器权限限制与防锁死校验。",
+          f1_title: "防锁死的 SSH 安全加固",
+          f1_desc: "自动识别 <code>debian</code>/<code>ubuntu</code> 管理员与可选 <code>deploy</code> 用户。禁用密码前用 <code>ssh-keygen</code> 校验公钥，写入 <code>00-vps-hardening.conf</code>，前置 <code>Include</code>，更新 <code>ssh.socket</code>，并用 <code>sshd -T</code> 复核生效配置。",
+          f2_title: "UFW、nftables 与 Fail2ban",
+          f2_desc: "可选 <code>ufw</code>、双栈 <code>/etc/nftables.conf</code>（<code>nftables-setup</code>）、<code>nftables-keep</code> 或 <code>none</code>。Fail2ban 默认启用 <code>backend = systemd</code>，并在 nftables 模式下自动切换 <code>nftables[type=multiport]</code>。",
+          f3_title: "跨时区自动更新窗口",
+          f3_desc: "配置 <code>unattended-upgrades</code>（<code>origin=*</code>、清理旧内核、自动重启），并可将参考窗口（如 <code>04:00</code>–<code>05:30 Asia/Tokyo</code>）自动换算为服务器本地时区，运行前自动同步夏令时。",
+          f4_title: "BBR 与内存分级 TCP",
+          f4_desc: "默认开启 TCP BBR 与 <code>fq_codel</code>（可切 <code>fq</code>），按四档内存自动缩放 <code>rmem_max</code>/<code>wmem_max</code>/<code>nf_conntrack_max</code>，写入 <code>99-zzz-network-tuning.conf</code> 确保覆盖厂商默认参数。",
+          f5_title: "Zram、Swap 与日志保护",
+          f5_desc: "配置 Fedora 风格 zram（<code>systemd-zram-generator</code> / <code>zram-tools</code>、<code>lz4</code>、<code>min(ram*1.0, 4096)</code>）、幂等 swapfile（容器内自动跳过）、智能 <code>vm.swappiness</code>，以及 <code>50M</code> journald 与 <code>10M</code> logrotate 上限。",
+          f6_title: "安全解析器与多语言包",
+          f6_desc: "无 <code>source</code>/<code>eval</code> 安全解析 <code>vps.conf</code> 与 <code>.lang</code>。优先从 Cloudflare Pages 加载 <code>zh-cn.lang</code>（失败时自动回退 GitHub Raw）或读取本地 <code>./lang/</code>，支持 IP 时区识别与 <code>chrony</code> 兼容。",
+          sec_builder_title: "交互式命令生成器",
+          sec_builder_sub: "按需勾选或填写参数，自动生成精简命令（保持默认值的参数将自动省略）。",
+          lbl_source: "脚本来源",
+          opt_local: "本地脚本 (sudo bash vps-setup.sh)",
+          lbl_lang: "界面语言 (--lang)",
+          opt_prompt_en: "交互询问 / 默认 en",
+          lbl_user: "管理员用户名 (--user)",
+          lbl_ssh_port: "SSH 端口 (--ssh-port)",
+          lbl_firewall: "防火墙模式 (--firewall)",
+          lbl_ports: "额外开放端口 (--ports)",
+          lbl_swap: "磁盘 Swap (--swap)",
+          lbl_zram: "Zram (--zram)",
+          lbl_net: "BBR 与队列调度",
+          lbl_tz: "系统时区",
+          opt_tz_default: "交互询问 / America/Los_Angeles",
+          opt_tz_auto: "通过 IP 自动识别 (--auto-timezone)",
+          chk_no_deploy: "跳过创建 deploy 用户 (<code>--no-deploy-user</code>)",
+          chk_no_f2b: "跳过 Fail2ban (<code>--no-fail2ban</code>)",
+          chk_dry_run: "仅演练预览不修改系统 (<code>--dry-run</code>)",
+          chk_non_int: "无人值守模式 (<code>--non-interactive</code>)",
+          sec_tiers_title: "内存分级 TCP 缓冲区档位",
+          sec_tiers_sub: "自动读取 <code>/proc/meminfo</code> 匹配档位并写入 <code>99-zzz-network-tuning.conf</code>。",
+          th_ram: "检测内存",
+          th_tier: "档位",
+          sec_files_title: "仓库文件与直链入口",
+          sec_files_sub: "由 Cloudflare Pages 托管提供高速直链，并与 GitHub 仓库保持同步。",
+          file_setup: "Debian/Ubuntu 主初始化与安全加固脚本",
+          file_lang: "首选简体中文语言包",
+          file_conf: "适合多台 VPS 复用的配置模板",
+          file_ps1: "Windows PowerShell SSH/SCP 部署辅助脚本",
+          file_readme: "GitHub 上的完整中英文文档与源码仓库",
+          err_user: "仅允许小写字母、数字、下划线或连字符（且不能为 root）。",
+          err_port: "端口号需在 1–65535 之间。",
+          toast_copied: "已复制到剪贴板"
+        }
+      };
+
+      const HERO_TABS = {
+        cloudflare: {
+          noteKey: "note_cloudflare",
+          cmd: "bash <(curl -fsSL '" + CLOUDFLARE_URL + "')"
+        },
+        github: {
+          noteKey: "note_github",
+          cmd: "bash <(curl -fsSL '" + GITHUB_URL + "')"
+        },
+        inspect: {
+          noteKey: "note_inspect",
+          cmd: "curl -fsSLO '" + CLOUDFLARE_URL + "' && less vps-setup.sh\nsudo bash vps-setup.sh"
+        },
+        windows: {
+          noteKey: "note_windows",
+          cmd: ".\\deploy-vps.ps1 -TargetHost 203.0.113.10 -User root -KeyPath C:\\Users\\user\\.ssh\\id_ed25519"
+        }
+      };
+
+      let currentLang = "en";
+      let currentTab = "cloudflare";
+      let toastTimer = null;
+
+      function shQuote(val) {
+        if (/^[a-zA-Z0-9._:/=,+@-]+$/.test(val)) return val;
+        return "'" + val.replace(/'/g, "'\\''") + "'";
+      }
+
+      function showToast(msg) {
+        const el = document.getElementById("toast");
+        el.textContent = msg;
+        el.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(function () { el.classList.remove("show"); }, 1800);
+      }
+
+      function copyText(text) {
+        const msg = I18N[currentLang].toast_copied;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () { showToast(msg); }).catch(function () { fallbackCopy(text, msg); });
+        } else {
+          fallbackCopy(text, msg);
+        }
+      }
+
+      function fallbackCopy(text, msg) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand("copy");
+          showToast(msg);
+        } finally {
+          document.body.removeChild(ta);
+        }
+      }
+
+      function applyLanguage(lang) {
+        currentLang = lang;
+        document.documentElement.lang = lang === "zh-cn" ? "zh-CN" : "en";
+        const dict = I18N[lang];
+        document.querySelectorAll("[data-i18n]").forEach(function (el) {
+          const key = el.getAttribute("data-i18n");
+          if (dict[key] !== undefined) {
+            if (dict[key].indexOf("<code>") !== -1) {
+              el.innerHTML = dict[key];
+            } else {
+              el.textContent = dict[key];
+            }
+          }
+        });
+        document.querySelectorAll("[data-lang-toggle]").forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-lang-toggle") === lang);
+        });
+        renderHeroTab(currentTab);
+        updateBuilder();
+      }
+
+      function renderHeroTab(tabKey) {
+        currentTab = tabKey;
+        const spec = HERO_TABS[tabKey];
+        document.querySelectorAll("[data-tab]").forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-tab") === tabKey);
+        });
+        document.getElementById("heroTabNote").textContent = I18N[currentLang][spec.noteKey];
+        document.getElementById("heroCmd").textContent = spec.cmd;
+      }
+
+      function updateBuilder() {
+        const dict = I18N[currentLang];
+        const source = document.getElementById("bSource").value;
+        const lang = document.getElementById("bLang").value;
+        const user = document.getElementById("bUser").value.trim();
+        const port = document.getElementById("bPort").value.trim();
+        const firewall = document.getElementById("bFirewall").value;
+        const ports = document.getElementById("bPorts").value.trim();
+        const swap = document.getElementById("bSwap").value;
+        const zram = document.getElementById("bZram").value;
+        const net = document.getElementById("bNet").value;
+        const tz = document.getElementById("bTz").value;
+        const noDeploy = document.getElementById("bNoDeploy").checked;
+        const noF2b = document.getElementById("bNoF2b").checked;
+        const dryRun = document.getElementById("bDryRun").checked;
+        const nonInt = document.getElementById("bNonInt").checked;
+
+        const errUserEl = document.getElementById("errUser");
+        const errPortEl = document.getElementById("errPort");
+        errUserEl.textContent = "";
+        errPortEl.textContent = "";
+
+        const args = [];
+        if (lang) args.push("--lang", lang);
+        if (user) {
+          if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user === "root") {
+            errUserEl.textContent = dict.err_user;
+          } else {
+            args.push("--user", shQuote(user));
+          }
+        }
+        if (noDeploy) args.push("--no-deploy-user");
+        if (port && port !== "22") {
+          const pNum = Number(port);
+          if (!Number.isInteger(pNum) || pNum < 1 || pNum > 65535) {
+            errPortEl.textContent = dict.err_port;
+          } else {
+            args.push("--ssh-port", String(pNum));
+          }
+        }
+        if (firewall !== "ufw") args.push("--firewall", firewall);
+        if (ports && (firewall === "ufw" || firewall === "nftables-setup")) {
+          args.push("--ports", shQuote(ports.replace(/\s+/g, "")));
+        }
+        if (noF2b) args.push("--no-fail2ban");
+        if (swap !== "2G") args.push("--swap", swap);
+        if (zram !== "auto") args.push("--zram", zram);
+        if (net === "fq") args.push("--qdisc", "fq");
+        if (net === "none") args.push("--no-bbr");
+        if (tz === "auto") {
+          args.push("--auto-timezone");
+        } else if (tz) {
+          args.push("--timezone", tz);
+        }
+        if (nonInt) args.push("--non-interactive");
+        if (dryRun) args.push("--dry-run");
+
+        let base = "sudo bash vps-setup.sh";
+        if (source === "cloudflare") {
+          base = "bash <(curl -fsSL '" + CLOUDFLARE_URL + "')";
+        } else if (source === "github") {
+          base = "bash <(curl -fsSL '" + GITHUB_URL + "')";
+        }
+        document.getElementById("builderCmd").textContent = args.length ? base + " " + args.join(" ") : base;
+      }
+
+      document.querySelectorAll("[data-lang-toggle]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          applyLanguage(btn.getAttribute("data-lang-toggle"));
+        });
+      });
+
+      document.querySelectorAll("[data-tab]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          renderHeroTab(btn.getAttribute("data-tab"));
+        });
+      });
+
+      document.getElementById("heroCopyBtn").addEventListener("click", function () {
+        copyText(document.getElementById("heroCmd").textContent);
+      });
+
+      document.getElementById("builderCopyBtn").addEventListener("click", function () {
+        copyText(document.getElementById("builderCmd").textContent);
+      });
+
+      ["bSource", "bLang", "bUser", "bPort", "bFirewall", "bPorts", "bSwap", "bZram", "bNet", "bTz", "bNoDeploy", "bNoF2b", "bDryRun", "bNonInt"].forEach(function (id) {
+        const el = document.getElementById(id);
+        el.addEventListener("input", updateBuilder);
+        el.addEventListener("change", updateBuilder);
+      });
+
+      updateBuilder();
+    })();
+  </script>
+</body>
+</html>

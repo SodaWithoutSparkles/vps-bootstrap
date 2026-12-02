@@ -85,4 +85,4 @@ ENABLE_NTP="true"
 # Empty = prompt interactively (or "en" in --non-interactive). Built-in: "en", CDN/local: "zh-cn"
 UI_LANG=""
 # Base URL or local directory hosting <lang>.lang packs (e.g. https://example.com/lang/)
-LANG_BASE_URL="https://raw.githubusercontent.com/SodaWithoutSparkles/vps-bootstrap/main/lang/"
+LANG_BASE_URL="https://vps-bootstrap.pages.dev/lang/"

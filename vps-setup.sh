@@ -69,7 +69,8 @@ CONFIG_FILE="${CONFIG_FILE:-}"
 SAVE_CONFIG_PATH="${SAVE_CONFIG_PATH:-}"
 
 UI_LANG="${UI_LANG:-}"
-DEFAULT_LANG_BASE_URL="https://raw.githubusercontent.com/SodaWithoutSparkles/vps-bootstrap/main/lang/"
+DEFAULT_LANG_BASE_URL="https://vps-bootstrap.pages.dev/lang/"
+FALLBACK_LANG_BASE_URL="https://raw.githubusercontent.com/SodaWithoutSparkles/vps-bootstrap/main/lang/"
 LANG_BASE_URL="${LANG_BASE_URL:-$DEFAULT_LANG_BASE_URL}"
 
 RESOLVED_SSH_KEYS=""
@@ -794,7 +795,7 @@ load_language_pack() {
   LOADED_LANG_SOURCE=""
   [[ "$code" == "en" ]] && return 0
 
-  local payload="" src_label="" local_dir_cand=""
+  local payload="" src_label="" local_dir_cand="" err_msg=""
   if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
     local script_dir
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
@@ -814,16 +815,27 @@ load_language_pack() {
     payload="$(<"$src_label")"
   elif [[ "$LANG_BASE_URL" =~ ^https?://[^[:space:]]+$ ]]; then
     src_label="${LANG_BASE_URL%/}/${code}.lang"
-    if ! payload="$(http_get "$src_label")" || [[ -z "$payload" ]]; then
-      warn "Could not fetch language pack '$src_label'; falling back to English."
-      return 0
+    if ! payload="$(http_get "$src_label")" || [[ -z "$payload" ]] || ! err_msg="$(parse_l10n_stream "$src_label" <<< "$payload" 2>&1 >/dev/null)"; then
+      if [[ "${LANG_BASE_URL%/}" == "${DEFAULT_LANG_BASE_URL%/}" && -n "${FALLBACK_LANG_BASE_URL:-}" ]]; then
+        local fb_label="${FALLBACK_LANG_BASE_URL%/}/${code}.lang" fb_payload="" fb_err=""
+        if fb_payload="$(http_get "$fb_label")" && [[ -n "$fb_payload" ]] && fb_err="$(parse_l10n_stream "$fb_label" <<< "$fb_payload" 2>&1 >/dev/null)"; then
+          warn "Could not load language pack '$src_label'; using fallback '$fb_label'."
+          src_label="$fb_label"
+          payload="$fb_payload"
+        else
+          warn "Could not fetch language pack '$src_label' (and fallback '$fb_label'); falling back to English."
+          return 0
+        fi
+      else
+        warn "Could not load language pack '$src_label'${err_msg:+ ($err_msg)}; falling back to English."
+        return 0
+      fi
     fi
   else
     warn "Invalid LANG_BASE_URL '$LANG_BASE_URL'; falling back to English."
     return 0
   fi
 
-  local err_msg=""
   if ! err_msg="$(parse_l10n_stream "$src_label" <<< "$payload" 2>&1 >/dev/null)"; then
     warn "Failed to parse language pack '$src_label' (${err_msg:-invalid format}); falling back to English."
     unset L10N
