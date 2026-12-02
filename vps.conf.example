@@ -1,0 +1,88 @@
+# Example configuration for vps-setup.sh
+# Usage: sudo bash vps-setup.sh --config vps.conf [--non-interactive]
+
+# --- Users & Sudo ---
+# Leave empty to auto-detect from OS ("debian" on Debian, "ubuntu" on Ubuntu)
+ADMIN_USER=""
+# Leave empty to keep password disabled (SSH key only). Set only if needed for sudo/console.
+ADMIN_PASSWORD=""
+ADMIN_NOPASSWD="true"
+
+# Optional non-privileged user without sudo
+CREATE_DEPLOY_USER="true"
+DEPLOY_USER="deploy"
+DEPLOY_PASSWORD=""
+DEPLOY_SHARE_SSH_KEY="true"
+
+# --- SSH Hardening ---
+# Optional: path to .pub file or raw public key string.
+# If empty, vps-setup.sh checks /root/.ssh/authorized_keys and prompts if missing.
+SSH_PUBLIC_KEY=""
+SSH_PORT="22"
+DISABLE_PASSWORD_AUTH="true"
+# no | prohibit-password | yes
+PERMIT_ROOT_LOGIN="no"
+
+# --- Firewall & Fail2ban ---
+# ufw | nftables-setup | nftables-keep | none
+FIREWALL_MODE="ufw"
+# Comma-separated extra ports to open (e.g. "80/tcp,443/tcp")
+EXTRA_PORTS=""
+
+ENABLE_FAIL2BAN="true"
+FAIL2BAN_BANTIME="1h"
+FAIL2BAN_FINDTIME="10m"
+FAIL2BAN_MAXRETRY="5"
+
+# --- Updates & Unattended Upgrades ---
+RUN_APT_UPGRADE="true"
+APT_DIST_UPGRADE="false"
+INSTALL_COMMON_TOOLS="true"
+COMMON_TOOLS="curl wget nano vim tmux htop git unzip ca-certificates jq rsync lsof"
+# Prefer fastfetch, fall back to neofetch on older releases (e.g. Debian 12 / Ubuntu 22.04-24.04)
+INSTALL_FETCH_TOOL="true"
+ENABLE_UNATTENDED="true"
+UNATTENDED_ALL_ORIGINS="true"
+UNATTENDED_AUTO_REBOOT="true"
+UNATTENDED_REBOOT_WITH_USERS="true"
+
+# Maintenance window reference timezone (Asia/Tokyo = UTC+9 with no DST, or "local")
+UPGRADE_WINDOW_TZ="Asia/Tokyo"
+UPGRADE_START_HHMM="04:00"
+UPGRADE_RANDOM_MIN="60"
+REBOOT_HHMM="05:30"
+
+# --- Kernel, Swap, Logs & Time ---
+ENABLE_BBR="true"
+# fq_codel | fq
+QDISC_ALGO="fq_codel"
+# Auto-tune rmem/wmem/tcp_rmem/tcp_wmem/nf_conntrack_max based on detected RAM tier
+ENABLE_TCP_BUFFER_TUNING="true"
+
+# Target total disk swap size (e.g. 2G, 2048M, or 0 to skip; skipped in containers)
+SWAP_SIZE="2G"
+# auto (60 when zram active, 10 when disk/host swap only) | 0-200 | "default"
+SWAPPINESS="auto"
+# auto (enable on non-container VMs when zram module available) | true | false
+ENABLE_ZRAM="auto"
+# Fedora-style zram sizing: min(RAM * ZRAM_FRACTION, ZRAM_MAX_SIZE)
+ZRAM_FRACTION="1.0"
+ZRAM_MAX_SIZE="4G"
+ZRAM_ALGO="lz4"
+
+# Cap systemd-journald and tighten logrotate/APT cache size limits
+ENABLE_LOG_LIMITS="true"
+JOURNAL_MAX_USE="50M"
+JOURNAL_MAX_FILE="10M"
+JOURNAL_RUNTIME_MAX="20M"
+
+TIMEZONE="America/Los_Angeles"
+# ask (prompt in interactive mode) | true (auto-detect via api.ipapi.is / ip-api.com) | false
+AUTO_TIMEZONE="ask"
+ENABLE_NTP="true"
+
+# --- Localization ---
+# Empty = prompt interactively (or "en" in --non-interactive). Built-in: "en", CDN/local: "zh-cn"
+UI_LANG=""
+# Base URL or local directory hosting <lang>.lang packs (e.g. https://example.com/lang/)
+LANG_BASE_URL="https://raw.githubusercontent.com/SodaWithoutSparkles/vps-bootstrap/main/lang/"
