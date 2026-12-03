@@ -435,7 +435,7 @@ compute_zram_size_mib() {
       v = int(ram * frac);
       if (v < 1) v = 1;
       if (max > 0 && v > max) v = max;
-      print v;
+      printf "%.0f\n", v;
     }'
 }
 
@@ -2703,9 +2703,8 @@ configure_swap() {
     if is_container; then
       warn_t L10N_WARN_SWAP_CONTAINER "Running inside a container; skipping swapfile creation (host manages swap)."
     else
-      local current_bytes current_mib
-      current_bytes="$(swapon --show=SIZE --bytes --noheadings 2>/dev/null | awk '!/\/dev\/zram/ {s+=$1} END{print s+0}')"
-      current_mib=$(( current_bytes / 1024 / 1024 ))
+      local current_mib
+      current_mib="$(swapon --show=NAME,SIZE --bytes --noheadings 2>/dev/null | awk '$1 !~ /^\/dev\/zram/ {s+=$NF} END{printf "%.0f\n", int(s / 1048576)}')"
 
       if (( current_mib >= target_mib - 32 )); then
         info_t L10N_INFO_SWAP_MEETS_TARGET "Existing active disk swap ({1} MiB) already meets target ({2} MiB)." "$current_mib" "$target_mib"
