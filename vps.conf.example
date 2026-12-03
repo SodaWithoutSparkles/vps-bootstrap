@@ -22,6 +22,8 @@ SSH_PORT="22"
 DISABLE_PASSWORD_AUTH="true"
 # no | prohibit-password | yes
 PERMIT_ROOT_LOGIN="no"
+# prepend (offer PQ-hybrid KEX + classical compatibility) | strict (require PQ-hybrid only) | off
+SSH_PQ_KEX="prepend"
 
 # --- Firewall & Fail2ban ---
 # ufw | nftables-setup | nftables-keep | none
@@ -56,8 +58,11 @@ REBOOT_HHMM="05:30"
 ENABLE_BBR="true"
 # fq_codel | fq
 QDISC_ALGO="fq_codel"
-# Auto-tune rmem/wmem/tcp_rmem/tcp_wmem/nf_conntrack_max based on detected RAM tier
+# Auto-tune TCP buffers, connection sysctls, and RAM-tiered backlogs/conntrack
 ENABLE_TCP_BUFFER_TUNING="true"
+# Opt-in PAM open-file limits (/etc/security/limits.d/99-vps-nofile.conf); leaves systemd defaults intact
+ENABLE_NOFILE_TUNING="false"
+NOFILE_LIMIT="65535"
 
 # Target total disk swap size (e.g. 2G, 2048M, or 0 to skip; skipped in containers)
 SWAP_SIZE="2G"

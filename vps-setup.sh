@@ -21,6 +21,7 @@ SSH_PUBLIC_KEY="${SSH_PUBLIC_KEY:-}"
 SSH_PORT="${SSH_PORT:-22}"
 DISABLE_PASSWORD_AUTH="${DISABLE_PASSWORD_AUTH:-true}"
 PERMIT_ROOT_LOGIN="${PERMIT_ROOT_LOGIN:-no}" # no | prohibit-password | yes
+SSH_PQ_KEX="${SSH_PQ_KEX:-prepend}"       # prepend | strict | off
 
 FIREWALL_MODE="${FIREWALL_MODE:-ufw}" # ufw | nftables-setup | nftables-keep | none
 EXTRA_PORTS="${EXTRA_PORTS:-}"       # comma-separated, e.g. "80/tcp,443/tcp"
@@ -48,6 +49,8 @@ REBOOT_HHMM="${REBOOT_HHMM:-05:30}"
 ENABLE_BBR="${ENABLE_BBR:-true}"
 QDISC_ALGO="${QDISC_ALGO:-fq_codel}"           # fq_codel | fq
 ENABLE_TCP_BUFFER_TUNING="${ENABLE_TCP_BUFFER_TUNING:-true}"
+ENABLE_NOFILE_TUNING="${ENABLE_NOFILE_TUNING:-false}"
+NOFILE_LIMIT="${NOFILE_LIMIT:-65535}"
 SWAP_SIZE="${SWAP_SIZE:-2G}"                   # target total swap (e.g. 2G, 2048M, 0 to skip)
 SWAPPINESS="${SWAPPINESS:-auto}"               # auto (60 w/ zram, 10 w/o) | 0-200 | default
 ENABLE_ZRAM="${ENABLE_ZRAM:-auto}"             # auto (VMs w/ zram module) | true | false
@@ -71,6 +74,7 @@ CONFIG_FILE="${CONFIG_FILE:-}"
 SAVE_CONFIG_PATH="${SAVE_CONFIG_PATH:-}"
 
 PRESET_NAME="${PRESET_NAME:-}"
+PRESET_SCHEMA_VERSION="1.0.0"
 DEFAULT_PRESET_BASE_URL="https://vps-bootstrap.pages.dev/preset/"
 FALLBACK_PRESET_BASE_URL="https://raw.githubusercontent.com/SodaWithoutSparkles/vps-bootstrap/main/preset/"
 PRESET_BASE_URL="${PRESET_BASE_URL:-$DEFAULT_PRESET_BASE_URL}"
@@ -88,6 +92,7 @@ LOADED_UI_LANG=""
 LOADED_LANG_BASE=""
 LOADED_LANG_SOURCE=""
 LOADED_PRESET_SOURCE=""
+LOADED_PRESET_VERSION=""
 declare -A L10N=()
 
 # ==============================================================================
@@ -220,6 +225,10 @@ validate_fail2ban_maxretry() {
 
 validate_hhmm() {
   [[ "$1" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]]
+}
+
+validate_nofile_limit() {
+  [[ "$1" =~ ^[1-9][0-9]{3,7}$ ]] && (( 10#$1 >= 1024 && 10#$1 <= 10485760 ))
 }
 
 resolve_tz_alias() {
@@ -444,17 +453,131 @@ resolve_swappiness() {
 }
 
 get_tcp_buffer_tier_values() {
-  # Prints: tier_label \t rmem_max \t wmem_max \t buf_default \t tcp_rmem \t tcp_wmem \t conntrack_max
+  # Prints: tier_label \t rmem_max \t wmem_max \t buf_default \t tcp_rmem \t tcp_wmem \t conntrack_max \t somaxconn \t syn_backlog \t netdev_backlog
   local mem_mib="$1"
   if (( mem_mib <= 384 )); then
-    printf '256M\t4194304\t4194304\t262144\t4096 131072 4194304\t4096 65536 4194304\t32768\n'
+    printf '256M\t4194304\t4194304\t262144\t4096 131072 4194304\t4096 65536 4194304\t32768\t4096\t1024\t1000\n'
   elif (( mem_mib <= 768 )); then
-    printf '512M\t16777216\t8388608\t262144\t4096 131072 16777216\t4096 65536 8388608\t65536\n'
+    printf '512M\t16777216\t8388608\t262144\t4096 131072 16777216\t4096 65536 8388608\t65536\t4096\t2048\t2048\n'
   elif (( mem_mib <= 1536 )); then
-    printf '1G\t33554432\t16777216\t524288\t4096 131072 33554432\t4096 65536 16777216\t65536\n'
+    printf '1G\t33554432\t16777216\t524288\t4096 131072 33554432\t4096 65536 16777216\t65536\t8192\t4096\t4096\n'
   else
-    printf '2G+\t67108864\t33554432\t1048576\t4096 131072 67108864\t4096 65536 33554432\t131072\n'
+    printf '2G+\t67108864\t33554432\t1048576\t4096 131072 67108864\t4096 65536 33554432\t131072\t16384\t8192\t8192\n'
   fi
+}
+
+resolve_nofile_limits() {
+  # Prints: eff_soft \t eff_hard \t clamped_from
+  local eff_soft="$(( 10#$1 ))" eff_hard=1048576 clamped_from=""
+  (( eff_soft > eff_hard )) && eff_hard="$eff_soft"
+
+  if [[ -r /proc/sys/fs/nr_open ]]; then
+    local nr_open=""
+    nr_open="$(< /proc/sys/fs/nr_open)"
+    if [[ "$nr_open" =~ ^[0-9]+$ ]] && (( nr_open > 0 )); then
+      (( eff_hard > nr_open )) && eff_hard="$nr_open"
+      if (( eff_soft > nr_open )); then
+        clamped_from="$eff_soft"
+        eff_soft="$nr_open"
+      fi
+    fi
+  fi
+
+  # Unprivileged containers may cap RLIMIT_NOFILE below fs.nr_open; avoid pam_limits login failure.
+  if (( EUID == 0 )) && ! ( ulimit -Hn "$eff_hard" ) 2>/dev/null; then
+    local cur_hn=""
+    cur_hn="$(ulimit -Hn 2>/dev/null || true)"
+    if [[ "$cur_hn" =~ ^[0-9]+$ ]] && (( cur_hn > 0 )); then
+      (( eff_hard > cur_hn )) && eff_hard="$cur_hn"
+      if (( eff_soft > cur_hn )); then
+        clamped_from="${clamped_from:-$eff_soft}"
+        eff_soft="$cur_hn"
+      fi
+    fi
+  fi
+
+  (( eff_soft > eff_hard )) && eff_soft="$eff_hard"
+  printf '%s\t%s\t%s\n' "$eff_soft" "$eff_hard" "$clamped_from"
+}
+
+resolve_ip_local_reserved_ports() {
+  local existing="$1" ssh_port="$2" extra_ports="$3"
+  local -a intervals=() extra_list=() cur_items=()
+  local tok a b
+
+  if [[ -n "$existing" ]]; then
+    IFS=',' read -ra cur_items <<< "${existing//[[:space:]]/}"
+    for tok in "${cur_items[@]}"; do
+      if [[ "$tok" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+        a="${BASH_REMATCH[1]}" b="${BASH_REMATCH[2]}"
+        (( ${#a} <= 5 && ${#b} <= 5 && 10#$a >= 1 && 10#$b <= 65535 && 10#$a <= 10#$b )) && intervals+=("$(( 10#$a )) $(( 10#$b ))")
+      elif [[ "$tok" =~ ^[0-9]+$ ]]; then
+        (( ${#tok} <= 5 && 10#$tok >= 1 && 10#$tok <= 65535 )) && intervals+=("$(( 10#$tok )) $(( 10#$tok ))")
+      fi
+    done
+  fi
+
+  if validate_port "$ssh_port" && (( ssh_port >= 10240 )); then
+    intervals+=("${ssh_port} ${ssh_port}")
+  fi
+
+  if [[ -n "$extra_ports" ]] && parse_extra_ports "$extra_ports" "ufw" extra_list; then
+    for tok in "${extra_list[@]}"; do
+      if [[ "$tok" =~ ^([0-9]+):([0-9]+)/(tcp|udp)$ ]]; then
+        a="${BASH_REMATCH[1]}" b="${BASH_REMATCH[2]}"
+        if (( b >= 10240 )); then
+          (( a < 10240 )) && a=10240
+          intervals+=("${a} ${b}")
+        fi
+      elif [[ "$tok" =~ ^([0-9]+)(/(tcp|udp))?$ ]]; then
+        a="${BASH_REMATCH[1]}"
+        (( a >= 10240 )) && intervals+=("${a} ${a}")
+      fi
+    done
+  fi
+
+  (( ${#intervals[@]} > 0 )) || return 0
+
+  printf '%s\n' "${intervals[@]}" | sort -k1,1n -k2,2n | awk '
+    NR == 1 { s = $1; e = $2; next }
+    $1 <= e + 1 { if ($2 > e) e = $2; next }
+    { out = (out ? out "," : "") (s == e ? s : s "-" e); s = $1; e = $2 }
+    END {
+      if (NR > 0) {
+        out = (out ? out "," : "") (s == e ? s : s "-" e)
+        printf "%s", out
+      }
+    }
+  '
+}
+
+detect_pq_kex_algorithms() {
+  local -a candidates=(mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com)
+  local algo="" pq_list=""
+
+  # Prefer probing the installed sshd daemon directly; fall back to ssh -Q kex when sshd -t cannot run (e.g. non-root dry-run).
+  if command -v sshd >/dev/null 2>&1; then
+    [[ -d /run/sshd ]] || mkdir -p /run/sshd 2>/dev/null || true
+    if sshd -t >/dev/null 2>&1; then
+      for algo in "${candidates[@]}"; do
+        if sshd -t -o "KexAlgorithms=${algo}" >/dev/null 2>&1; then
+          pq_list="${pq_list:+${pq_list},}${algo}"
+        fi
+      done
+      printf '%s' "$pq_list"
+      return 0
+    fi
+  fi
+
+  command -v ssh >/dev/null 2>&1 || return 0
+  local avail_kex=""
+  avail_kex="$(ssh -Q kex 2>/dev/null || true)"
+  for algo in "${candidates[@]}"; do
+    if grep -Fxq "$algo" <<< "$avail_kex"; then
+      pq_list="${pq_list:+${pq_list},}${algo}"
+    fi
+  done
+  printf '%s' "$pq_list"
 }
 
 validate_pubkey_line() {
@@ -464,7 +587,7 @@ validate_pubkey_line() {
   if command -v ssh-keygen >/dev/null 2>&1; then
     printf '%s\n' "$line" | ssh-keygen -lf - >/dev/null 2>&1
   else
-    [[ "$line" =~ (ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[[:space:]]+[A-Za-z0-9+/=]+ ]]
+    [[ "$line" =~ (ssh-(ed25519|rsa|dss|mldsa44-ed25519)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)[[:space:]]+[A-Za-z0-9+/=]+ ]]
   fi
 }
 
@@ -492,6 +615,154 @@ show_key_fingerprints() {
       printf '  - %.60s...\n' "$line"
     fi
   done <<< "$keys"
+}
+
+classify_ssh_key_strength() {
+  local line="$1"
+  local fp_out="" bits="" ktype="" reason_key="" reason_tpl=""
+  if command -v ssh-keygen >/dev/null 2>&1; then
+    fp_out="$(printf '%s\n' "$line" | ssh-keygen -lf - 2>/dev/null || true)"
+    if [[ "$fp_out" =~ ^([0-9]+)[[:space:]]+.*[(]([A-Za-z0-9_-]+)[)][[:space:]]*$ ]]; then
+      bits="${BASH_REMATCH[1]}"
+      ktype="${BASH_REMATCH[2]}"
+      case "$ktype" in
+        ED25519)
+          reason_key="L10N_WARN_KEY_ED25519"
+          reason_tpl="Ed25519 (256-bit curve)"
+          ;;
+        ED25519-SK)
+          reason_key="L10N_WARN_KEY_ED25519_SK"
+          reason_tpl="Ed25519-SK (256-bit FIDO2 hardware-bound curve)"
+          ;;
+        ECDSA)
+          if (( bits < 384 )); then
+            reason_key="L10N_WARN_KEY_ECDSA_LT384"
+            reason_tpl="ECDSA < 384 bits ({1}-bit)"
+          fi
+          ;;
+        ECDSA-SK)
+          if (( bits < 384 )); then
+            reason_key="L10N_WARN_KEY_ECDSA_SK_LT384"
+            reason_tpl="ECDSA-SK < 384 bits ({1}-bit FIDO2 hardware-bound curve)"
+          fi
+          ;;
+        RSA)
+          if (( bits < 4096 )); then
+            reason_key="L10N_WARN_KEY_RSA_LT4096"
+            reason_tpl="RSA < 4096 bits ({1}-bit)"
+          fi
+          ;;
+        DSA)
+          reason_key="L10N_WARN_KEY_DSA"
+          reason_tpl="DSA (deprecated, {1}-bit)"
+          ;;
+      esac
+      if [[ -n "$reason_key" ]]; then
+        local reason_msg=""
+        fmt_msg reason_msg "$reason_key" "$reason_tpl" "$bits"
+        printf '%s\t%s\n' "$fp_out" "$reason_msg"
+        return 0
+      fi
+      return 1
+    fi
+  fi
+
+  # Fallback token inspection when ssh-keygen is unavailable (e.g. unprivileged --dry-run)
+  if [[ "$line" =~ (sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com|ssh-ed25519|ecdsa-sha2-nistp256|ssh-dss)[[:space:]]+[A-Za-z0-9+/=]+ ]]; then
+    local tok="${BASH_REMATCH[1]}"
+    local summary="" reason_msg=""
+    case "$tok" in
+      ssh-ed25519)
+        summary="256 ${tok}"
+        fmt_msg reason_msg L10N_WARN_KEY_ED25519 "Ed25519 (256-bit curve)"
+        ;;
+      sk-ssh-ed25519@openssh.com)
+        summary="256 ${tok}"
+        fmt_msg reason_msg L10N_WARN_KEY_ED25519_SK "Ed25519-SK (256-bit FIDO2 hardware-bound curve)"
+        ;;
+      ecdsa-sha2-nistp256)
+        summary="256 ${tok}"
+        fmt_msg reason_msg L10N_WARN_KEY_ECDSA_LT384 "ECDSA < 384 bits ({1}-bit)" "256"
+        ;;
+      sk-ecdsa-sha2-nistp256@openssh.com)
+        summary="256 ${tok}"
+        fmt_msg reason_msg L10N_WARN_KEY_ECDSA_SK_LT384 "ECDSA-SK < 384 bits ({1}-bit FIDO2 hardware-bound curve)" "256"
+        ;;
+      ssh-dss)
+        summary="1024 ${tok}"
+        fmt_msg reason_msg L10N_WARN_KEY_DSA "DSA (deprecated, {1}-bit)" "1024"
+        ;;
+    esac
+    printf '%s\t%s\n' "$summary" "$reason_msg"
+    return 0
+  fi
+  return 1
+}
+
+audit_ssh_keys_advisory() {
+  local -a findings=()
+  local item="" label="" key_line="" parsed="" summary="" reason=""
+  for item in "$@"; do
+    [[ -n "$item" ]] || continue
+    label="${item%%$'\t'*}"
+    key_line="${item#*$'\t'}"
+    if parsed="$(classify_ssh_key_strength "$key_line")"; then
+      summary="${parsed%%$'\t'*}"
+      reason="${parsed#*$'\t'}"
+      findings+=("  - [${label}] ${summary} -> ${reason}")
+    fi
+  done
+
+  (( ${#findings[@]} > 0 )) || return 0
+
+  warn_t L10N_WARN_SSH_WEAK_KEYS_DETECTED "Weak SSH keys detected! Consider switching to RSA-4096, ECDSA-384, or ECDSA-521."
+  local f=""
+  for f in "${findings[@]}"; do
+    printf '%s\n' "$f" >&2
+  done
+  warn_t L10N_WARN_SSH_KEY_ADVISORY "Advisory: RSA >= 3072 and ECDSA > 256 (P-384/P-521) are interim stopgaps recommended by NSA PP-26-4956, NOT post-quantum safe. Migrate to mldsa44-ed25519 (ssh-mldsa44-ed25519, OpenSSH 10.6+) when draft-ietf-sshm-composite-sigs is finalized."
+}
+
+audit_user_ssh_keys_advisory() {
+  local keys="$1"
+  [[ -n "$keys" ]] || return 0
+  local -a key_items=()
+  local line=""
+  while IFS= read -r line; do
+    [[ -z "$line" ]] && continue
+    key_items+=("$(printf 'user\t%s' "$line")")
+  done <<< "$keys"
+  if (( ${#key_items[@]} > 0 )); then
+    audit_ssh_keys_advisory "${key_items[@]}"
+  fi
+}
+
+audit_host_ssh_keys_advisory() {
+  local -a pub_files=() host_items=()
+  local f="" line=""
+  if command -v sshd >/dev/null 2>&1; then
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      [[ -r "${f}.pub" ]] && pub_files+=("${f}.pub")
+    done < <(sshd -T 2>/dev/null | awk '$1=="hostkey"{print $2}')
+  fi
+  if (( ${#pub_files[@]} == 0 )); then
+    shopt -s nullglob
+    pub_files=(/etc/ssh/ssh_host_*_key.pub)
+    shopt -u nullglob
+  fi
+  for f in "${pub_files[@]}"; do
+    [[ -r "$f" ]] || continue
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line="${line%$'\r'}"
+      [[ -z "${line//[[:space:]]/}" ]] && continue
+      [[ "$line" =~ ^[[:space:]]*# ]] && continue
+      host_items+=("$(printf 'host:%s\t%s' "$f" "$line")")
+    done < "$f"
+  done
+  if (( ${#host_items[@]} > 0 )); then
+    audit_ssh_keys_advisory "${host_items[@]}"
+  fi
 }
 
 # ==============================================================================
@@ -583,17 +854,17 @@ is_allowed_config_key() {
   case "$1" in
     ADMIN_USER|ADMIN_PASSWORD|ADMIN_NOPASSWD|\
     CREATE_DEPLOY_USER|DEPLOY_USER|DEPLOY_PASSWORD|DEPLOY_SHARE_SSH_KEY|\
-    SSH_PUBLIC_KEY|SSH_PORT|DISABLE_PASSWORD_AUTH|PERMIT_ROOT_LOGIN|\
+    SSH_PUBLIC_KEY|SSH_PORT|DISABLE_PASSWORD_AUTH|PERMIT_ROOT_LOGIN|SSH_PQ_KEX|\
     FIREWALL_MODE|EXTRA_PORTS|\
     ENABLE_FAIL2BAN|FAIL2BAN_BANTIME|FAIL2BAN_FINDTIME|FAIL2BAN_MAXRETRY|\
     RUN_APT_UPGRADE|APT_DIST_UPGRADE|INSTALL_COMMON_TOOLS|COMMON_TOOLS|INSTALL_FETCH_TOOL|\
     ENABLE_UNATTENDED|UNATTENDED_ALL_ORIGINS|UNATTENDED_AUTO_REBOOT|UNATTENDED_REBOOT_WITH_USERS|\
     UPGRADE_WINDOW_TZ|UPGRADE_START_HHMM|UPGRADE_RANDOM_MIN|REBOOT_HHMM|\
-    ENABLE_BBR|QDISC_ALGO|ENABLE_TCP_BUFFER_TUNING|\
+    ENABLE_BBR|QDISC_ALGO|ENABLE_TCP_BUFFER_TUNING|ENABLE_NOFILE_TUNING|NOFILE_LIMIT|\
     SWAP_SIZE|SWAPPINESS|ENABLE_ZRAM|ZRAM_FRACTION|ZRAM_MAX_SIZE|ZRAM_ALGO|\
     ENABLE_LOG_LIMITS|JOURNAL_MAX_USE|JOURNAL_MAX_FILE|JOURNAL_RUNTIME_MAX|\
     TIMEZONE|AUTO_TIMEZONE|ENABLE_NTP|\
-    UI_LANG|LANG_BASE_URL|PRESET_BASE_URL|\
+    UI_LANG|LANG_BASE_URL|PRESET_BASE_URL|PRESET_VERSION|\
     INTERACTIVE|PROMPT_ADMIN_PASSWORD|PROMPT_MISSING_SSH_KEY|DRY_RUN)
       return 0 ;;
     *)
@@ -728,9 +999,19 @@ parse_config_value() {
   printf -v "$_pcv_out" '%s' "$_pcv_val"
 }
 
+parse_semver_major_minor() {
+  local ver="$1" out_maj="$2" out_min="$3"
+  [[ "$ver" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] || return 1
+  printf -v "$out_maj" '%s' "${BASH_REMATCH[1]}"
+  printf -v "$out_min" '%s' "${BASH_REMATCH[2]}"
+}
+
 parse_config_stream() {
-  local _pcs_src_label="$1" _pcs_mode="${2:-apply}" _pcs_secret_var="${3:-}" _pcs_allow_passwords="${4:-true}"
+  local _pcs_src_label="$1" _pcs_mode="${2:-apply}" _pcs_secret_var="${3:-}" _pcs_allow_passwords="${4:-true}" _pcs_is_preset="${5:-false}"
   local _pcs_line _pcs_lineno=0 _pcs_key _pcs_rhs _pcs_val _pcs_has_secret=0
+  local _pcs_preset_ver="" _pcs_seen_ver=0
+  local -a _pcs_unknown=() _pcs_apply_keys=() _pcs_apply_vals=()
+
   while IFS= read -r _pcs_line || [[ -n "$_pcs_line" ]]; do
     (( ++_pcs_lineno ))
     _pcs_line="${_pcs_line%$'\r'}"
@@ -738,25 +1019,81 @@ parse_config_stream() {
     [[ "$_pcs_line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)=(.*)$ ]] || die_t L10N_ERR_CFG_SYNTAX "Invalid config syntax in '{1}' line {2}" "$_pcs_src_label" "$_pcs_lineno"
     _pcs_key="${BASH_REMATCH[1]}"
     _pcs_rhs="${BASH_REMATCH[2]}"
-    is_allowed_config_key "$_pcs_key" || die_t L10N_ERR_CFG_BAD_KEY "Unknown or disallowed config key '{1}' in '{2}' line {3}" "$_pcs_key" "$_pcs_src_label" "$_pcs_lineno"
+
     if [[ "$_pcs_allow_passwords" != "true" && ( "$_pcs_key" == "ADMIN_PASSWORD" || "$_pcs_key" == "DEPLOY_PASSWORD" ) ]]; then
       die_t L10N_ERR_PRESET_PASSWORD "Password key '{1}' is not allowed in presets ('{2}' line {3}); use --config or --password-file." "$_pcs_key" "$_pcs_src_label" "$_pcs_lineno"
     fi
+
     parse_config_value _pcs_val "$_pcs_rhs" "$_pcs_src_label" "$_pcs_lineno"
+
+    if [[ "$_pcs_key" == "PRESET_VERSION" ]]; then
+      _pcs_preset_ver="$_pcs_val"
+      _pcs_seen_ver=1
+      continue
+    fi
+
+    if ! is_allowed_config_key "$_pcs_key"; then
+      if [[ "$_pcs_is_preset" == "true" ]]; then
+        _pcs_unknown+=("${_pcs_lineno}"$'\t'"${_pcs_key}")
+        continue
+      fi
+      die_t L10N_ERR_CFG_BAD_KEY "Unknown or disallowed config key '{1}' in '{2}' line {3}" "$_pcs_key" "$_pcs_src_label" "$_pcs_lineno"
+    fi
+
     if [[ "$_pcs_mode" == "apply" ]]; then
-      printf -v "$_pcs_key" '%s' "$_pcs_val"
+      _pcs_apply_keys+=("$_pcs_key")
+      _pcs_apply_vals+=("$_pcs_val")
       if [[ ( "$_pcs_key" == "ADMIN_PASSWORD" || "$_pcs_key" == "DEPLOY_PASSWORD" ) && -n "$_pcs_val" ]]; then
         _pcs_has_secret=1
       fi
     fi
   done
+
+  if [[ "$_pcs_is_preset" == "true" ]]; then
+    local _pcs_req_maj="" _pcs_req_min="" _pcs_p_maj="" _pcs_p_min=""
+    parse_semver_major_minor "$PRESET_SCHEMA_VERSION" _pcs_req_maj _pcs_req_min || die "Internal error: invalid PRESET_SCHEMA_VERSION '$PRESET_SCHEMA_VERSION'"
+    if (( ! _pcs_seen_ver )) || [[ -z "$_pcs_preset_ver" ]]; then
+      die_t L10N_ERR_PRESET_NO_VERSION "Preset '{1}' is missing PRESET_VERSION (expected {2}.x.y)." "$_pcs_src_label" "$_pcs_req_maj"
+    fi
+    if ! parse_semver_major_minor "$_pcs_preset_ver" _pcs_p_maj _pcs_p_min; then
+      die_t L10N_ERR_PRESET_BAD_VERSION "Preset '{1}' has invalid PRESET_VERSION '{2}' (expected semantic version MAJOR.MINOR.PATCH)." "$_pcs_src_label" "$_pcs_preset_ver"
+    fi
+    if (( 10#$_pcs_p_maj != 10#$_pcs_req_maj )); then
+      die_t L10N_ERR_PRESET_MAJOR_MISMATCH "Preset '{1}' version '{2}' has incompatible major version (expected {3}.x.y; refusing to install)." "$_pcs_src_label" "$_pcs_preset_ver" "$_pcs_req_maj"
+    fi
+    if (( ${#_pcs_unknown[@]} > 0 )); then
+      local _pcs_u _pcs_u_line _pcs_u_key
+      if (( 10#$_pcs_p_min == 10#$_pcs_req_min )); then
+        _pcs_u="${_pcs_unknown[0]}"
+        _pcs_u_line="${_pcs_u%%$'\t'*}"
+        _pcs_u_key="${_pcs_u#*$'\t'}"
+        die_t L10N_ERR_CFG_BAD_KEY "Unknown or disallowed config key '{1}' in '{2}' line {3}" "$_pcs_u_key" "$_pcs_src_label" "$_pcs_u_line"
+      fi
+      if [[ "$_pcs_mode" == "apply" ]]; then
+        for _pcs_u in "${_pcs_unknown[@]}"; do
+          _pcs_u_line="${_pcs_u%%$'\t'*}"
+          _pcs_u_key="${_pcs_u#*$'\t'}"
+          warn_t L10N_WARN_PRESET_UNKNOWN_KEY "Preset '{1}' (v{2}, script supports v{3}) contains unrecognized option '{4}' at line {5}; skipping." "$_pcs_src_label" "$_pcs_preset_ver" "$PRESET_SCHEMA_VERSION" "$_pcs_u_key" "$_pcs_u_line"
+        done
+      fi
+    fi
+    [[ "$_pcs_mode" == "apply" ]] && LOADED_PRESET_VERSION="$_pcs_preset_ver"
+  fi
+
+  if [[ "$_pcs_mode" == "apply" ]]; then
+    local _pcs_idx
+    for (( _pcs_idx = 0; _pcs_idx < ${#_pcs_apply_keys[@]}; _pcs_idx++ )); do
+      printf -v "${_pcs_apply_keys[$_pcs_idx]}" '%s' "${_pcs_apply_vals[$_pcs_idx]}"
+    done
+  fi
+
   if [[ -n "$_pcs_secret_var" ]]; then
     printf -v "$_pcs_secret_var" '%s' "$_pcs_has_secret"
   fi
 }
 
 validate_preset_stream() {
-  parse_config_stream "$1" "validate" "" "false"
+  parse_config_stream "$1" "validate" "" "false" "true"
 }
 
 load_config_file() {
@@ -822,7 +1159,13 @@ fetch_pack_payload() {
     _fp_payload="$(<"$_fp_src")"
   elif [[ "$_fp_base" =~ ^https?://[^[:space:]]+$ ]]; then
     _fp_src="${_fp_base%/}/${_fp_filename}"
-    if ! _fp_payload="$(http_get "$_fp_src")" || [[ -z "$_fp_payload" ]] || ! _fp_err="$("$_fp_validator" "$_fp_src" <<< "$_fp_payload" 2>&1 >/dev/null)"; then
+    local _fp_primary_valid_fail=0
+    if ! _fp_payload="$(http_get "$_fp_src")" || [[ -z "$_fp_payload" ]]; then
+      :
+    elif ! _fp_err="$("$_fp_validator" "$_fp_src" <<< "$_fp_payload" 2>&1 >/dev/null)"; then
+      _fp_primary_valid_fail=1
+    fi
+    if [[ -z "$_fp_payload" ]] || (( _fp_primary_valid_fail )); then
       if [[ "${_fp_base%/}" == "${_fp_def%/}" && -n "$_fp_fb" ]]; then
         local _fp_fb_src="${_fp_fb%/}/${_fp_filename}" _fp_fb_payload="" _fp_fb_err=""
         if _fp_fb_payload="$(http_get "$_fp_fb_src")" && [[ -n "$_fp_fb_payload" ]] && _fp_fb_err="$("$_fp_validator" "$_fp_fb_src" <<< "$_fp_fb_payload" 2>&1 >/dev/null)"; then
@@ -831,6 +1174,15 @@ fetch_pack_payload() {
           _fp_payload="$_fp_fb_payload"
           _fp_err=""
         else
+          if [[ -n "$_fp_fb_payload" ]]; then
+            printf -v "$_fp_src_var" '%s' "$_fp_fb_src"
+            printf -v "$_fp_err_var" '%s' "$_fp_fb_err"
+            return 3
+          elif (( _fp_primary_valid_fail )); then
+            printf -v "$_fp_src_var" '%s' "$_fp_src"
+            printf -v "$_fp_err_var" '%s' "$_fp_err"
+            return 3
+          fi
           printf -v "$_fp_src_var" '%s' "$_fp_src"
           printf -v "$_fp_err_var" '%s' "${_fp_fb_err:-$_fp_err}"
           return 1
@@ -838,6 +1190,7 @@ fetch_pack_payload() {
       else
         printf -v "$_fp_src_var" '%s' "$_fp_src"
         printf -v "$_fp_err_var" '%s' "$_fp_err"
+        (( _fp_primary_valid_fail )) && return 3
         return 1
       fi
     fi
@@ -933,7 +1286,7 @@ load_preset() {
     esac
   fi
 
-  parse_config_stream "$src_label" "apply" "" "false" <<< "$payload"
+  parse_config_stream "$src_label" "apply" "" "false" "true" <<< "$payload"
   LOADED_PRESET_SOURCE="$src_label"
 }
 
@@ -1000,6 +1353,7 @@ usage() {
   usage_opt "    --ssh-port PORT"           L10N_USAGE_OPT_SSH_PORT        "SSH port (default: 22)"
   usage_opt "    --disable-password-auth BOOL" L10N_USAGE_OPT_DISABLE_PW_AUTH "Ban SSH password auth (default: true)"
   usage_opt "    --root-login MODE"         L10N_USAGE_OPT_ROOT_LOGIN      "PermitRootLogin: no | prohibit-password | yes (default: no)"
+  usage_opt "    --pq-kex MODE"             L10N_USAGE_OPT_PQ_KEX          "Post-quantum SSH KEX: prepend | strict | off (default: prepend)"
   echo ""
   echo_t L10N_USAGE_SEC_FIREWALL "  Firewall & Fail2ban:"
   usage_opt "    --firewall MODE"           L10N_USAGE_OPT_FIREWALL        "ufw | nftables-setup | nftables-keep | none (default: ufw)"
@@ -1022,7 +1376,9 @@ usage() {
   echo_t L10N_USAGE_SEC_SYSTEM "  System:"
   usage_opt "    --no-bbr"                  L10N_USAGE_OPT_NO_BBR          "Skip enabling TCP BBR"
   usage_opt "    --qdisc ALGO"              L10N_USAGE_OPT_QDISC           "Queue discipline: fq_codel | fq (default: fq_codel)"
-  usage_opt "    --no-tcp-tuning"           L10N_USAGE_OPT_NO_TCP_TUNING   "Skip RAM-adaptive TCP buffer tuning"
+  usage_opt "    --no-tcp-tuning"           L10N_USAGE_OPT_NO_TCP_TUNING   "Skip RAM-adaptive TCP buffers and connection sysctls"
+  usage_opt "    --nofile-tuning"           L10N_USAGE_OPT_NOFILE_TUNING   "Configure PAM open-file limits in /etc/security/limits.d/ (default: false)"
+  usage_opt "    --nofile-limit N"          L10N_USAGE_OPT_NOFILE_LIMIT    "Enable PAM nofile tuning and set soft limit (default: 65535)"
   usage_opt "    --swap SIZE"               L10N_USAGE_OPT_SWAP            "Target total swap size, e.g. 2G, 512M, 0 (default: 2G)"
   usage_opt "    --swappiness N"            L10N_USAGE_OPT_SWAPPINESS      "vm.swappiness: auto (60 w/ zram, 10 w/o), 0-200, or 'default'"
   usage_opt "    --zram MODE"               L10N_USAGE_OPT_ZRAM            "Compressed RAM swap: auto | true | false (default: auto)"
@@ -1149,6 +1505,11 @@ parse_args() {
       --ssh-port) SSH_PORT="$2"; shift 2 ;;
       --disable-password-auth) DISABLE_PASSWORD_AUTH="$(normalize_bool "$2")" || die_t L10N_ERR_ARG_INVALID_BOOL "Invalid bool: {1}" "$2"; shift 2 ;;
       --root-login) PERMIT_ROOT_LOGIN="$2"; shift 2 ;;
+      --pq-kex)
+        [[ $# -ge 2 ]] || die_t L10N_ERR_VAL_SSH_PQ_KEX "Invalid SSH_PQ_KEX: {1} (expected prepend, strict, or off)" ""
+        SSH_PQ_KEX="$2"; shift 2
+        ;;
+      --pq-kex=*) SSH_PQ_KEX="${1#*=}"; shift ;;
       --firewall) FIREWALL_MODE="$2"; shift 2 ;;
       --ports) EXTRA_PORTS="$2"; shift 2 ;;
       --no-fail2ban) ENABLE_FAIL2BAN="false"; shift ;;
@@ -1166,6 +1527,13 @@ parse_args() {
       --no-bbr) ENABLE_BBR="false"; shift ;;
       --qdisc) QDISC_ALGO="$2"; shift 2 ;;
       --no-tcp-tuning) ENABLE_TCP_BUFFER_TUNING="false"; shift ;;
+      --nofile-tuning) ENABLE_NOFILE_TUNING="true"; shift ;;
+      --no-nofile-tuning) ENABLE_NOFILE_TUNING="false"; shift ;;
+      --nofile-limit)
+        [[ $# -ge 2 ]] || die_t L10N_ERR_VAL_NOFILE_LIMIT "Invalid NOFILE_LIMIT: {1} (expected integer 1024..10485760)" ""
+        NOFILE_LIMIT="$2"; ENABLE_NOFILE_TUNING="true"; shift 2
+        ;;
+      --nofile-limit=*) NOFILE_LIMIT="${1#*=}"; ENABLE_NOFILE_TUNING="true"; shift ;;
       --swap) SWAP_SIZE="$2"; shift 2 ;;
       --swappiness) SWAPPINESS="$2"; shift 2 ;;
       --zram) ENABLE_ZRAM="$2"; shift 2 ;;
@@ -1241,6 +1609,7 @@ discover_or_prompt_ssh_keys() {
   fi
 
   RESOLVED_SSH_KEYS="$found_keys"
+  audit_user_ssh_keys_advisory "$RESOLVED_SSH_KEYS"
 }
 
 prompt_paste_pubkey() {
@@ -1333,6 +1702,20 @@ gather_interactive_options() {
   done
 
   while true; do
+    echo_t L10N_PQ_KEX_MENU_TITLE "SSH post-quantum KEX options:"
+    echo_t L10N_PQ_KEX_MENU_1 "  1) prepend - Offer PQ-hybrid KEX with classical compatibility (default)"
+    echo_t L10N_PQ_KEX_MENU_2 "  2) strict  - Require PQ-hybrid KEX only (rejects clients without sntrup761/mlkem768)"
+    echo_t L10N_PQ_KEX_MENU_3 "  3) off     - Leave existing KexAlgorithms configuration untouched"
+    prompt_val_t SSH_PQ_KEX "${SSH_PQ_KEX,,}" L10N_PROMPT_SSH_PQ_KEX "SSH PQ KEX mode"
+    case "${SSH_PQ_KEX,,}" in
+      1|prepend) SSH_PQ_KEX="prepend"; break ;;
+      2|strict)  SSH_PQ_KEX="strict"; break ;;
+      3|off)     SSH_PQ_KEX="off"; break ;;
+      *) warn_t L10N_WARN_CHOOSE_SSH_PQ_KEX "Choose: prepend, strict, or off." ;;
+    esac
+  done
+
+  while true; do
     echo_t L10N_FW_MENU_TITLE "Firewall options:"
     echo_t L10N_FW_MENU_1 "  1) ufw            - Install & enable UFW (deny incoming, allow SSH + extra ports)"
     echo_t L10N_FW_MENU_2 "  2) nftables-setup - Install & configure a clean /etc/nftables.conf"
@@ -1385,7 +1768,15 @@ gather_interactive_options() {
       esac
     done
   fi
-  prompt_bool_t ENABLE_TCP_BUFFER_TUNING "$ENABLE_TCP_BUFFER_TUNING" L10N_PROMPT_TCP_TUNING "Auto-tune TCP buffers based on detected RAM size?"
+  prompt_bool_t ENABLE_TCP_BUFFER_TUNING "$ENABLE_TCP_BUFFER_TUNING" L10N_PROMPT_TCP_TUNING "Auto-tune TCP buffers and connection limits based on detected RAM size?"
+  prompt_bool_t ENABLE_NOFILE_TUNING "$ENABLE_NOFILE_TUNING" L10N_PROMPT_NOFILE_TUNING "Raise PAM shell/session open-file limits (/etc/security/limits.d/)?"
+  if [[ "$ENABLE_NOFILE_TUNING" == "true" ]]; then
+    while true; do
+      prompt_val_t NOFILE_LIMIT "$NOFILE_LIMIT" L10N_PROMPT_NOFILE_LIMIT "Soft open-file limit (nofile)"
+      validate_nofile_limit "$NOFILE_LIMIT" && break
+      warn_t L10N_ERR_VAL_NOFILE_LIMIT "Invalid NOFILE_LIMIT: {1} (expected integer 1024..10485760)" "$NOFILE_LIMIT"
+    done
+  fi
   prompt_val_t SWAP_SIZE "$SWAP_SIZE" L10N_PROMPT_SWAP_SIZE "Target total swap size (e.g. 2G, 512M, or 0 to skip)"
   while true; do
     prompt_val_t ENABLE_ZRAM "$ENABLE_ZRAM" L10N_PROMPT_ZRAM "Install zram compressed RAM swap (auto | true | false)"
@@ -1433,6 +1824,7 @@ validate_bool_settings() {
     UNATTENDED_REBOOT_WITH_USERS \
     ENABLE_BBR \
     ENABLE_TCP_BUFFER_TUNING \
+    ENABLE_NOFILE_TUNING \
     ENABLE_LOG_LIMITS \
     ENABLE_NTP \
     INTERACTIVE \
@@ -1466,6 +1858,10 @@ validate_all_inputs() {
     no|prohibit-password|yes) ;;
     *) die_t L10N_ERR_VAL_ROOT_LOGIN "Invalid PERMIT_ROOT_LOGIN: {1}" "$PERMIT_ROOT_LOGIN" ;;
   esac
+  case "${SSH_PQ_KEX,,}" in
+    prepend|strict|off) SSH_PQ_KEX="${SSH_PQ_KEX,,}" ;;
+    *) die_t L10N_ERR_VAL_SSH_PQ_KEX "Invalid SSH_PQ_KEX: {1} (expected prepend, strict, or off)" "$SSH_PQ_KEX" ;;
+  esac
   case "$FIREWALL_MODE" in
     ufw|nftables-setup|nftables-keep|none) ;;
     *) die_t L10N_ERR_VAL_FIREWALL "Invalid FIREWALL_MODE: {1}" "$FIREWALL_MODE" ;;
@@ -1494,6 +1890,8 @@ validate_all_inputs() {
     fq_codel|fq) ;;
     *) die_t L10N_ERR_VAL_QDISC "Invalid QDISC_ALGO: {1} (expected fq_codel or fq)" "$QDISC_ALGO" ;;
   esac
+  validate_nofile_limit "$NOFILE_LIMIT" || die_t L10N_ERR_VAL_NOFILE_LIMIT "Invalid NOFILE_LIMIT: {1} (expected integer 1024..10485760)" "$NOFILE_LIMIT"
+  NOFILE_LIMIT="$(( 10#$NOFILE_LIMIT ))"
   case "${ENABLE_ZRAM,,}" in
     auto|true|false) ENABLE_ZRAM="${ENABLE_ZRAM,,}" ;;
     *) die_t L10N_ERR_VAL_ZRAM "Invalid ENABLE_ZRAM: {1} (expected auto, true, or false)" "$ENABLE_ZRAM" ;;
@@ -1618,10 +2016,82 @@ configure_ssh_hardening() {
     fi
   fi
 
-  mkdir -p /etc/ssh/sshd_config.d
-  # OpenSSH uses first-match-wins: 00-vps-hardening.conf must sort before provider files (e.g. 01-*, 50-cloud-init.conf).
-  rm -f /etc/ssh/sshd_config.d/99-hardening.conf
+  # Debian/Ubuntu need /run/sshd for sshd -t / sshd -T if not yet created
+  mkdir -p /run/sshd /etc/ssh/sshd_config.d
+
   local cfg="/etc/ssh/sshd_config.d/00-vps-hardening.conf"
+  local legacy_cfg="/etc/ssh/sshd_config.d/99-hardening.conf"
+  local main_cfg="/etc/ssh/sshd_config"
+  local ssh_bak_dir=""
+  ssh_bak_dir="$(mktemp -d)"
+  local had_cfg=0 had_legacy_cfg=0 had_main_cfg=0
+  if [[ -e "$cfg" || -L "$cfg" ]]; then
+    had_cfg=1
+    cp -a "$cfg" "$ssh_bak_dir/00-vps-hardening.conf"
+  fi
+  if [[ -e "$legacy_cfg" || -L "$legacy_cfg" ]]; then
+    had_legacy_cfg=1
+    cp -a "$legacy_cfg" "$ssh_bak_dir/99-hardening.conf"
+  fi
+  if [[ -e "$main_cfg" || -L "$main_cfg" ]]; then
+    had_main_cfg=1
+    cp -a "$main_cfg" "$ssh_bak_dir/sshd_config"
+  fi
+
+  _restore_ssh_configs() {
+    if (( had_cfg )); then
+      cp -a "$ssh_bak_dir/00-vps-hardening.conf" "$cfg"
+    else
+      rm -f "$cfg"
+    fi
+    if (( had_legacy_cfg )); then
+      cp -a "$ssh_bak_dir/99-hardening.conf" "$legacy_cfg"
+    else
+      rm -f "$legacy_cfg"
+    fi
+    if (( had_main_cfg )); then
+      cp -a "$ssh_bak_dir/sshd_config" "$main_cfg"
+    fi
+    rm -rf "$ssh_bak_dir"
+    unset -f _restore_ssh_configs
+  }
+
+  # Remove our managed drop-ins while probing daemon KEX support and baseline allowlist
+  # so a previous run does not shadow the host's underlying KexAlgorithms policy.
+  # OpenSSH uses first-match-wins: 00-vps-hardening.conf sorts before provider files (e.g. 01-*, 50-cloud-init.conf).
+  rm -f "$cfg" "$legacy_cfg"
+
+  local pq_kex="" base_kex="" merged_kex="" effective_kex_line="" wrote_kex="false"
+  if [[ "$SSH_PQ_KEX" != "off" ]]; then
+    pq_kex="$(detect_pq_kex_algorithms)"
+    if [[ "$SSH_PQ_KEX" == "strict" && -z "$pq_kex" ]]; then
+      _restore_ssh_configs
+      die_t L10N_ERR_SSH_NO_PQ_KEX "Cannot enforce strict post-quantum KEX (SSH_PQ_KEX=strict): no supported PQ-hybrid KEX algorithms detected on this host."
+    fi
+    if [[ "$SSH_PQ_KEX" == "prepend" && -n "$pq_kex" ]]; then
+      base_kex="$(sshd -T 2>/dev/null | awk '$1=="kexalgorithms"{print $2; exit}')"
+      if [[ -n "$base_kex" ]]; then
+        merged_kex="$pq_kex"
+        local -a _base_algos=()
+        local _base_alg=""
+        IFS=',' read -ra _base_algos <<< "$base_kex"
+        for _base_alg in "${_base_algos[@]}"; do
+          [[ -n "$_base_alg" ]] || continue
+          if [[ ",${merged_kex}," != *",${_base_alg},"* ]]; then
+            merged_kex="${merged_kex},${_base_alg}"
+          fi
+        done
+        effective_kex_line="KexAlgorithms ${merged_kex}"
+      else
+        effective_kex_line="KexAlgorithms ^${pq_kex}"
+      fi
+      wrote_kex="true"
+    elif [[ "$SSH_PQ_KEX" == "strict" ]]; then
+      effective_kex_line="KexAlgorithms ${pq_kex}"
+      wrote_kex="true"
+    fi
+  fi
+
   {
     echo "# Managed by vps-setup.sh (00-* ensures precedence over provider drop-ins)"
     echo "Port ${SSH_PORT}"
@@ -1634,16 +2104,70 @@ configure_ssh_hardening() {
     else
       echo "PasswordAuthentication yes"
     fi
+    if [[ -n "$effective_kex_line" ]]; then
+      echo "$effective_kex_line"
+    fi
   } > "$cfg"
 
-  # Ensure sshd_config includes sshd_config.d BEFORE any conflicting directives
-  local inc_line first_auth_line
-  inc_line="$(awk '/^[[:space:]]*Include[[:space:]]+\/etc\/ssh\/sshd_config\.d\/\*\.conf/ {print NR; exit}' /etc/ssh/sshd_config)"
-  first_auth_line="$(awk '/^[[:space:]]*(Port|PermitRootLogin|PasswordAuthentication|KbdInteractiveAuthentication|PubkeyAuthentication|AuthenticationMethods)[[:space:]]/ {print NR; exit}' /etc/ssh/sshd_config)"
+  # Ensure sshd_config includes sshd_config.d BEFORE any conflicting directives we manage
+  local inc_line first_auth_line directive_re
+  directive_re='Port|PermitRootLogin|PasswordAuthentication|KbdInteractiveAuthentication|PubkeyAuthentication|AuthenticationMethods'
+  [[ "$wrote_kex" == "true" ]] && directive_re="${directive_re}|KexAlgorithms"
+  inc_line="$(awk '/^[[:space:]]*Include[[:space:]]+\/etc\/ssh\/sshd_config\.d\/\*\.conf/ {print NR; exit}' "$main_cfg")"
+  first_auth_line="$(awk -v re="$directive_re" '$0 ~ "^[[:space:]]*(" re ")([[:space:]]|=)" {print NR; exit}' "$main_cfg")"
   if [[ -z "$inc_line" ]] || { [[ -n "$first_auth_line" ]] && (( inc_line > first_auth_line )); }; then
     warn_t L10N_WARN_PREPEND_SSH_INCLUDE "Prepending Include /etc/ssh/sshd_config.d/*.conf at top of /etc/ssh/sshd_config so hardening takes precedence."
-    sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
+    sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' "$main_cfg"
   fi
+
+  local sshd_test_out=""
+  if ! sshd_test_out="$(sshd -t 2>&1)"; then
+    _restore_ssh_configs
+    [[ -n "$sshd_test_out" ]] && printf '%s\n' "$sshd_test_out" >&2
+    die_t L10N_ERR_SSH_TEST_FAILED "Generated SSH configuration failed sshd -t validation; restored previous files."
+  fi
+
+  # Verify effective sshd configuration actually honors our policy (first-match-wins sanity check)
+  local sshd_eff="" eff_root="" eff_pw="" eff_kex=""
+  if ! sshd_eff="$(sshd -T 2>&1)"; then
+    _restore_ssh_configs
+    [[ -n "$sshd_eff" ]] && printf '%s\n' "$sshd_eff" >&2
+    die_t L10N_ERR_SSH_TEST_FAILED "Generated SSH configuration failed sshd -T validation; restored previous files."
+  fi
+  eff_root="$(awk '$1=="permitrootlogin"{print $2}' <<< "$sshd_eff")"
+  eff_pw="$(awk '$1=="passwordauthentication"{print $2}' <<< "$sshd_eff")"
+  eff_kex="$(awk '$1=="kexalgorithms"{print $2}' <<< "$sshd_eff")"
+  if [[ "$eff_root" != "$PERMIT_ROOT_LOGIN" ]]; then
+    _restore_ssh_configs
+    die_t L10N_ERR_SSH_EFF_ROOT "Effective sshd PermitRootLogin is '{1}' (expected '{2}'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_root" "$PERMIT_ROOT_LOGIN"
+  fi
+  if [[ "$DISABLE_PASSWORD_AUTH" == "true" && "$eff_pw" != "no" ]]; then
+    _restore_ssh_configs
+    die_t L10N_ERR_SSH_EFF_PW "Effective sshd PasswordAuthentication is '{1}' (expected 'no'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_pw"
+  fi
+  if [[ "$SSH_PQ_KEX" == "strict" ]]; then
+    [[ -n "$eff_kex" ]] || {
+      _restore_ssh_configs
+      die_t L10N_ERR_SSH_EFF_KEX_STRICT "Effective sshd KexAlgorithms ('{1}') does not strictly enforce post-quantum-hybrid KEX ('{2}'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_kex" "$pq_kex"
+    }
+    local -a _eff_algos=()
+    local _eff_alg=""
+    IFS=',' read -ra _eff_algos <<< "$eff_kex"
+    for _eff_alg in "${_eff_algos[@]}"; do
+      if [[ ",${pq_kex}," != *",${_eff_alg},"* ]]; then
+        _restore_ssh_configs
+        die_t L10N_ERR_SSH_EFF_KEX_STRICT "Effective sshd KexAlgorithms ('{1}') does not strictly enforce post-quantum-hybrid KEX ('{2}'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_kex" "$pq_kex"
+      fi
+    done
+  elif [[ "$SSH_PQ_KEX" == "prepend" && -n "$pq_kex" ]]; then
+    if [[ ( -n "$base_kex" && "$eff_kex" != "$merged_kex" ) || ( -z "$base_kex" && "$eff_kex" != "$pq_kex" && "$eff_kex" != "${pq_kex},"* ) ]]; then
+      _restore_ssh_configs
+      die_t L10N_ERR_SSH_EFF_KEX "Effective sshd KexAlgorithms ('{1}') does not offer post-quantum KEX ('{2}') first. Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_kex" "$pq_kex"
+    fi
+  fi
+
+  rm -rf "$ssh_bak_dir"
+  unset -f _restore_ssh_configs
 
   # Support socket-activated ssh on newer Ubuntu releases when changing SSH_PORT
   if systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
@@ -1654,21 +2178,6 @@ ListenStream=
 ListenStream=${SSH_PORT}
 EOF
     systemctl daemon-reload
-  fi
-
-  # Debian/Ubuntu need /run/sshd for sshd -t if not yet created
-  mkdir -p /run/sshd
-  sshd -t
-
-  # Verify effective sshd configuration actually honors our policy (first-match-wins sanity check)
-  local eff_root eff_pw
-  eff_root="$(sshd -T | awk '$1=="permitrootlogin"{print $2}')"
-  eff_pw="$(sshd -T | awk '$1=="passwordauthentication"{print $2}')"
-  if [[ "$eff_root" != "$PERMIT_ROOT_LOGIN" ]]; then
-    die_t L10N_ERR_SSH_EFF_ROOT "Effective sshd PermitRootLogin is '{1}' (expected '{2}'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_root" "$PERMIT_ROOT_LOGIN"
-  fi
-  if [[ "$DISABLE_PASSWORD_AUTH" == "true" && "$eff_pw" != "no" ]]; then
-    die_t L10N_ERR_SSH_EFF_PW "Effective sshd PasswordAuthentication is '{1}' (expected 'no'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_pw"
   fi
 
   local ssh_unit=""
@@ -1690,6 +2199,19 @@ EOF
   local pw_auth_state="yes"
   [[ "$DISABLE_PASSWORD_AUTH" == "true" ]] && pw_auth_state="no"
   ok_t L10N_OK_SSH_HARDENED "SSH hardened (Port={1}, PermitRootLogin={2}, PasswordAuth={3})." "$SSH_PORT" "$PERMIT_ROOT_LOGIN" "$pw_auth_state"
+  if [[ "$SSH_PQ_KEX" == "strict" ]]; then
+    info_t L10N_INFO_SSH_PQC_STRICT "Required strict post-quantum-hybrid SSH KEX algorithms only (classical KEX disabled): {1}" "$pq_kex"
+    warn_t L10N_WARN_SSH_STRICT_KEX_CLIENTS "Strict PQ KEX rejects clients without sntrup761/mlkem768 (e.g. unpatched Windows OpenSSH < 8.5, Paramiko < 5.1, or legacy consoles). Test a new SSH session before closing this one."
+  elif [[ "$SSH_PQ_KEX" == "prepend" ]]; then
+    if [[ -n "$pq_kex" ]]; then
+      info_t L10N_INFO_SSH_PQC "Offered post-quantum-hybrid SSH KEX algorithms (with classical compatibility): {1}" "$pq_kex"
+    else
+      warn_t L10N_WARN_SSH_NO_PQ_KEX "No supported post-quantum SSH KEX algorithms detected; keeping existing OpenSSH KexAlgorithms policy."
+    fi
+  else
+    info_t L10N_INFO_SSH_PQC_OFF "Left existing OpenSSH KexAlgorithms configuration untouched (SSH_PQ_KEX=off)."
+  fi
+  audit_host_ssh_keys_advisory
 }
 
 install_packages() {
@@ -1949,19 +2471,40 @@ EOF
 apply_and_verify_sysctl() {
   local cfg="$1"
   shift
-  local sysctl_out="" had_err=0
+  local sysctl_out="" had_err=0 tmp_cfg=""
 
-  if ! sysctl_out="$(sysctl -p "$cfg" 2>&1)"; then
+  # Strip systemd-sysctl '-' optional-key prefix for procps sysctl -p; apply those keys via sysctl -w below.
+  tmp_cfg="$(mktemp)"
+  awk '!/^[[:space:]]*-/' "$cfg" > "$tmp_cfg"
+
+  if ! sysctl_out="$(sysctl -p "$tmp_cfg" 2>&1)"; then
     warn_t L10N_WARN_SYSCTL_P_FAILED "sysctl -p {1} failed:" "$cfg"
     [[ -n "$sysctl_out" ]] && printf '%s\n' "$sysctl_out" >&2
     had_err=1
   fi
+  rm -f "$tmp_cfg"
 
   if ! sysctl_out="$(sysctl -e --system 2>&1)"; then
     warn_t L10N_WARN_SYSCTL_SYSTEM_FAILED "sysctl -e --system reported errors:"
     [[ -n "$sysctl_out" ]] && printf '%s\n' "$sysctl_out" >&2
     had_err=1
   fi
+
+  local opt_line opt_key opt_val
+  while IFS= read -r opt_line || [[ -n "$opt_line" ]]; do
+    opt_line="${opt_line%$'\r'}"
+    [[ "$opt_line" =~ ^[[:space:]]*-([a-zA-Z0-9_.-]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    opt_key="${BASH_REMATCH[1]}"
+    opt_val="${BASH_REMATCH[2]}"
+    opt_val="${opt_val%"${opt_val##*[![:space:]]}"}"
+    if [[ -w "/proc/sys/${opt_key//.//}" ]]; then
+      if ! sysctl_out="$(sysctl -w "${opt_key}=${opt_val}" 2>&1)"; then
+        warn_t L10N_WARN_SYSCTL_W_FAILED "sysctl -w {1}={2} failed:" "$opt_key" "$opt_val"
+        [[ -n "$sysctl_out" ]] && printf '%s\n' "$sysctl_out" >&2
+        had_err=1
+      fi
+    fi
+  done < "$cfg"
 
   local pair key expected actual
   for pair in "$@"; do
@@ -1985,7 +2528,7 @@ apply_and_verify_sysctl() {
 
 configure_network_tuning() {
   [[ "$ENABLE_BBR" == "true" || "$ENABLE_TCP_BUFFER_TUNING" == "true" ]] || return 0
-  step_t L10N_STEP_NET_TUNING "Network Tuning (BBR & RAM-Tiered TCP Buffers)"
+  step_t L10N_STEP_NET_TUNING "Network Tuning (BBR, Buffers & Connection Sysctls)"
 
   local cfg="/etc/sysctl.d/99-zzz-network-tuning.conf"
   rm -f /etc/sysctl.d/99-bbr.conf
@@ -2004,10 +2547,15 @@ configure_network_tuning() {
     fi
 
     if [[ "$ENABLE_TCP_BUFFER_TUNING" == "true" ]]; then
-      local mem_mib tier rmem_max wmem_max buf_def tcp_rmem tcp_wmem conntrack_max
+      local mem_mib tier rmem_max wmem_max buf_def tcp_rmem tcp_wmem conntrack_max somaxconn syn_backlog netdev_backlog
       mem_mib="$(detect_mem_total_mib)"
-      IFS=$'\t' read -r tier rmem_max wmem_max buf_def tcp_rmem tcp_wmem conntrack_max <<< "$(get_tcp_buffer_tier_values "$mem_mib")"
-      info_t L10N_INFO_TCP_TIER "Detected {1} MiB RAM -> applying '{2}' TCP buffer tier (rmem_max={3}, wmem_max={4})." "$mem_mib" "$tier" "$rmem_max" "$wmem_max"
+      IFS=$'\t' read -r tier rmem_max wmem_max buf_def tcp_rmem tcp_wmem conntrack_max somaxconn syn_backlog netdev_backlog <<< "$(get_tcp_buffer_tier_values "$mem_mib")"
+      local cur_reserved="" reserved_ports=""
+      if [[ -r /proc/sys/net/ipv4/ip_local_reserved_ports ]]; then
+        cur_reserved="$(sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null || true)"
+      fi
+      reserved_ports="$(resolve_ip_local_reserved_ports "$cur_reserved" "$SSH_PORT" "$EXTRA_PORTS")"
+      info_t L10N_INFO_TCP_TIER "Detected {1} MiB RAM -> applying '{2}' network tier (rmem_max={3}, wmem_max={4}, somaxconn={5}, syn_backlog={6})." "$mem_mib" "$tier" "$rmem_max" "$wmem_max" "$somaxconn" "$syn_backlog"
       echo "net.core.rmem_default = ${buf_def}"
       echo "net.core.wmem_default = ${buf_def}"
       echo "net.core.rmem_max = ${rmem_max}"
@@ -2015,6 +2563,16 @@ configure_network_tuning() {
       echo "net.ipv4.tcp_rmem = ${tcp_rmem}"
       echo "net.ipv4.tcp_wmem = ${tcp_wmem}"
       echo "net.ipv4.tcp_mtu_probing = 1"
+      echo "net.ipv4.ip_local_port_range = 10240 65535"
+      if [[ -n "$reserved_ports" ]]; then
+        echo "-net.ipv4.ip_local_reserved_ports = ${reserved_ports}"
+      fi
+      echo "net.ipv4.tcp_tw_reuse = 1"
+      echo "net.ipv4.tcp_syncookies = 1"
+      echo "net.core.somaxconn = ${somaxconn}"
+      echo "net.ipv4.tcp_max_syn_backlog = ${syn_backlog}"
+      # netdev_max_backlog is not namespaced in containers; keep '-' prefix for systemd-sysctl.
+      echo "-net.core.netdev_max_backlog = ${netdev_backlog}"
       # nf_conntrack may not be loaded at boot before nftables; keep '-' prefix for systemd-sysctl.
       echo "-net.netfilter.nf_conntrack_max = ${conntrack_max}"
       expected_sysctl+=(
@@ -2025,8 +2583,19 @@ configure_network_tuning() {
         "net.ipv4.tcp_rmem=${tcp_rmem}"
         "net.ipv4.tcp_wmem=${tcp_wmem}"
         "net.ipv4.tcp_mtu_probing=1"
+        "net.ipv4.ip_local_port_range=10240 65535"
+        "net.ipv4.tcp_tw_reuse=1"
+        "net.ipv4.tcp_syncookies=1"
+        "net.core.somaxconn=${somaxconn}"
+        "net.ipv4.tcp_max_syn_backlog=${syn_backlog}"
       )
-      if [[ -e /proc/sys/net/netfilter/nf_conntrack_max ]]; then
+      if [[ -n "$reserved_ports" && -w /proc/sys/net/ipv4/ip_local_reserved_ports ]]; then
+        expected_sysctl+=("net.ipv4.ip_local_reserved_ports=${reserved_ports}")
+      fi
+      if [[ -w /proc/sys/net/core/netdev_max_backlog ]]; then
+        expected_sysctl+=("net.core.netdev_max_backlog=${netdev_backlog}")
+      fi
+      if [[ -w /proc/sys/net/netfilter/nf_conntrack_max ]]; then
         expected_sysctl+=("net.netfilter.nf_conntrack_max=${conntrack_max}")
       fi
     fi
@@ -2045,6 +2614,35 @@ configure_network_tuning() {
   else
     warn_t L10N_WARN_NET_PARTIAL "Network tuning in {1} was rejected or only partially applied (see warnings above)." "$cfg"
   fi
+}
+
+configure_nofile_limits() {
+  local cfg="/etc/security/limits.d/99-vps-nofile.conf"
+  if [[ "$ENABLE_NOFILE_TUNING" != "true" ]]; then
+    if [[ -e "$cfg" || -L "$cfg" ]]; then
+      rm -f "$cfg"
+      info_t L10N_INFO_NOFILE_REMOVED "Removed managed PAM open-file limits drop-in ({1}); systemd defaults preserved." "$cfg"
+    fi
+    return 0
+  fi
+  step_t L10N_STEP_NOFILE "Open-File Limits (PAM limits.d)"
+
+  local eff_soft eff_hard clamped_from
+  IFS=$'\t' read -r eff_soft eff_hard clamped_from <<< "$(resolve_nofile_limits "$NOFILE_LIMIT")"
+  if [[ -n "$clamped_from" ]]; then
+    warn_t L10N_WARN_NOFILE_CLAMPED "Clamped nofile soft limit from {1} to {2} (kernel fs.nr_open / session ceiling)." "$clamped_from" "$eff_soft"
+  fi
+
+  mkdir -p /etc/security/limits.d
+  cat <<EOF > "$cfg"
+# Managed by vps-setup.sh (opt-in PAM nofile limits; systemd DefaultLimitNOFILE left untouched)
+*    soft nofile ${eff_soft}
+*    hard nofile ${eff_hard}
+root soft nofile ${eff_soft}
+root hard nofile ${eff_hard}
+EOF
+  chmod 644 "$cfg"
+  ok_t L10N_OK_NOFILE_CONFIGURED "Configured PAM open-file limits in {1} (soft={2}, hard={3}; systemd defaults preserved)." "$cfg" "$eff_soft" "$eff_hard"
 }
 
 configure_zram() {
@@ -2226,13 +2824,13 @@ save_non_secret_config() {
   local dest="$1"
   local -a keys=(
     ADMIN_USER ADMIN_NOPASSWD CREATE_DEPLOY_USER DEPLOY_USER DEPLOY_SHARE_SSH_KEY
-    SSH_PORT DISABLE_PASSWORD_AUTH PERMIT_ROOT_LOGIN FIREWALL_MODE EXTRA_PORTS
+    SSH_PORT DISABLE_PASSWORD_AUTH PERMIT_ROOT_LOGIN SSH_PQ_KEX FIREWALL_MODE EXTRA_PORTS
     ENABLE_FAIL2BAN FAIL2BAN_BANTIME FAIL2BAN_FINDTIME FAIL2BAN_MAXRETRY
     RUN_APT_UPGRADE APT_DIST_UPGRADE INSTALL_COMMON_TOOLS COMMON_TOOLS
     INSTALL_FETCH_TOOL ENABLE_UNATTENDED UNATTENDED_ALL_ORIGINS
     UNATTENDED_AUTO_REBOOT UNATTENDED_REBOOT_WITH_USERS UPGRADE_WINDOW_TZ
     UPGRADE_START_HHMM UPGRADE_RANDOM_MIN REBOOT_HHMM ENABLE_BBR QDISC_ALGO
-    ENABLE_TCP_BUFFER_TUNING SWAP_SIZE SWAPPINESS ENABLE_ZRAM ZRAM_FRACTION
+    ENABLE_TCP_BUFFER_TUNING ENABLE_NOFILE_TUNING NOFILE_LIMIT SWAP_SIZE SWAPPINESS ENABLE_ZRAM ZRAM_FRACTION
     ZRAM_MAX_SIZE ZRAM_ALGO ENABLE_LOG_LIMITS JOURNAL_MAX_USE JOURNAL_MAX_FILE
     JOURNAL_RUNTIME_MAX TIMEZONE AUTO_TIMEZONE ENABLE_NTP UI_LANG LANG_BASE_URL PRESET_BASE_URL
   )
@@ -2307,10 +2905,19 @@ print_plan_summary() {
   local log_extra=""
   [[ "$ENABLE_LOG_LIMITS" == "true" ]] && fmt_msg log_extra L10N_SUM_LOG_DETAIL " (journald max={1}, file={2}, runtime={3})" "$JOURNAL_MAX_USE" "$JOURNAL_MAX_FILE" "$JOURNAL_RUNTIME_MAX"
 
+  local nofile_desc=""
+  if [[ "$ENABLE_NOFILE_TUNING" == "true" ]]; then
+    local eff_soft eff_hard _
+    IFS=$'\t' read -r eff_soft eff_hard _ <<< "$(resolve_nofile_limits "$NOFILE_LIMIT")"
+    fmt_msg nofile_desc L10N_SUM_NOFILE_ON "{1} (PAM limits.d soft={2}, hard={3}; systemd defaults untouched)" "$w_enabled" "$eff_soft" "$eff_hard"
+  else
+    fmt_msg nofile_desc L10N_SUM_NOFILE_OFF "{1} (systemd defaults untouched)" "$w_disabled"
+  fi
+
   step_t L10N_STEP_SUMMARY "Resolved Configuration"
   echo_t L10N_SUM_ADMIN       "  Admin user         : {1} (nopasswd={2}, password={3})" "$ADMIN_USER" "$ADMIN_NOPASSWD" "$admin_pw_state"
   echo_t L10N_SUM_DEPLOY      "  Deploy user        : {1}" "$deploy_desc"
-  echo_t L10N_SUM_SSH         "  SSH                : port={1}, password_auth={2}, root_login={3}" "$SSH_PORT" "$ssh_pw_state" "$PERMIT_ROOT_LOGIN"
+  echo_t L10N_SUM_SSH         "  SSH                : port={1}, password_auth={2}, root_login={3}, pq_kex={4}" "$SSH_PORT" "$ssh_pw_state" "$PERMIT_ROOT_LOGIN" "$SSH_PQ_KEX"
   echo_t L10N_SUM_FIREWALL    "  Firewall           : {1}{2}" "$FIREWALL_MODE" "$fw_extra"
   echo_t L10N_SUM_FAIL2BAN    "  Fail2ban           : {1} (bantime={2}, findtime={3}, maxretry={4})" "$ENABLE_FAIL2BAN" "$FAIL2BAN_BANTIME" "$FAIL2BAN_FINDTIME" "$FAIL2BAN_MAXRETRY"
   echo_t L10N_SUM_APT         "  APT Upgrade now    : {1} (dist_upgrade={2})" "$RUN_APT_UPGRADE" "$APT_DIST_UPGRADE"
@@ -2321,6 +2928,7 @@ print_plan_summary() {
     echo_t L10N_SUM_UPGRADE_WIN "  Upgrade window     : {1} (+{2}m) {3} -> currently {4} {5} (reboot at {6} {3} / currently {7} {5})" "$UPGRADE_START_HHMM" "$UPGRADE_RANDOM_MIN" "$UPGRADE_WINDOW_TZ" "$LOCAL_UPGRADE_HHMM" "$TIMEZONE" "$REBOOT_HHMM" "$LOCAL_REBOOT_HHMM"
   fi
   echo_t L10N_SUM_NETWORK     "  Network tuning     : BBR={1} (qdisc={2}), TCP_buffers={3}{4}" "$ENABLE_BBR" "$QDISC_ALGO" "$ENABLE_TCP_BUFFER_TUNING" "$tcp_extra"
+  echo_t L10N_SUM_NOFILE      "  Open-file limits   : {1}" "$nofile_desc"
   echo_t L10N_SUM_SWAP        "  Swap & Memory      : swap={1}, swappiness={2}{3}, zram={4}{5}" "$SWAP_SIZE" "${eff_swap:-$w_default}" "$swap_auto_tag" "$zram_desc" "$zram_pc_tag"
   echo_t L10N_SUM_LOGS        "  Log protection     : {1}{2}" "$ENABLE_LOG_LIMITS" "$log_extra"
   echo_t L10N_SUM_TIME        "  Timezone / NTP     : {1} / {2}" "$TIMEZONE" "$ENABLE_NTP"
@@ -2332,7 +2940,7 @@ print_verification_report() {
   id "$ADMIN_USER"
   [[ "$CREATE_DEPLOY_USER" == "true" ]] && id "$DEPLOY_USER"
   echo_t L10N_VER_SSH "--- SSH Effective ---"
-  sshd -T | grep -E '^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|pubkeyauthentication|authenticationmethods)' || true
+  sshd -T | grep -E '^(port|permitrootlogin|passwordauthentication|kbdinteractiveauthentication|pubkeyauthentication|authenticationmethods|kexalgorithms)' || true
   echo_t L10N_VER_FIREWALL "--- Firewall ---"
   case "$FIREWALL_MODE" in
     ufw) ufw status ;;
@@ -2346,7 +2954,11 @@ print_verification_report() {
   echo_t L10N_VER_SWAP "--- Swap, Zram & Kernel Tuning ---"
   free -h
   swapon --show || true
-  sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc net.core.rmem_max net.core.wmem_max vm.swappiness vm.page-cluster 2>/dev/null || true
+  sysctl net.ipv4.tcp_congestion_control net.core.default_qdisc net.core.rmem_max net.core.wmem_max net.core.somaxconn net.ipv4.tcp_max_syn_backlog net.ipv4.ip_local_port_range net.ipv4.ip_local_reserved_ports net.ipv4.tcp_tw_reuse vm.swappiness vm.page-cluster 2>/dev/null || true
+  if [[ "$ENABLE_NOFILE_TUNING" == "true" ]]; then
+    echo_t L10N_VER_NOFILE "--- Open-File Limits ---"
+    grep -vE '^[[:space:]]*(#|$)' /etc/security/limits.d/99-vps-nofile.conf 2>/dev/null || true
+  fi
   if [[ "$ENABLE_LOG_LIMITS" == "true" ]]; then
     echo_t L10N_VER_JOURNAL "--- Journal Disk Usage ---"
     journalctl --disk-usage || true
@@ -2372,7 +2984,7 @@ main() {
   fi
 
   if [[ -n "$LOADED_PRESET_SOURCE" ]]; then
-    info_t L10N_INFO_PRESET_LOADED "Loaded preset '{1}' ({2})." "$PRESET_NAME" "$LOADED_PRESET_SOURCE"
+    info_t L10N_INFO_PRESET_LOADED "Loaded preset '{1}' ({2})." "$PRESET_NAME" "${LOADED_PRESET_SOURCE}${LOADED_PRESET_VERSION:+, v$LOADED_PRESET_VERSION}"
   fi
 
   if [[ "$INTERACTIVE" == "true" ]]; then
@@ -2416,6 +3028,7 @@ main() {
   configure_fail2ban
   configure_unattended_upgrades
   configure_network_tuning
+  configure_nofile_limits
   configure_zram
   configure_swap
   configure_log_limits
