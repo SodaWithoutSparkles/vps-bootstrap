@@ -22,8 +22,9 @@ SSH_PORT="22"
 DISABLE_PASSWORD_AUTH="true"
 # no | prohibit-password | yes
 PERMIT_ROOT_LOGIN="no"
-# prepend (offer PQ-hybrid KEX + classical compatibility) | strict (require PQ-hybrid only) | off
-SSH_PQ_KEX="prepend"
+# disable_unsafe (filter OpenSSH defaults) | prepend (offer PQ hybrids with classical fallback)
+# strict (require known PQ hybrids) | off (defer to site policy or OpenSSH defaults)
+SSH_PQ_KEX="disable_unsafe"
 
 # --- Firewall & Fail2ban ---
 # ufw | nftables-setup | nftables-keep | none

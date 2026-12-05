@@ -811,7 +811,7 @@
         <article class="card">
           <span class="card-tag">SSH &amp; Users</span>
           <h3 data-i18n="f1_title">Lockout-Safe SSH Hardening</h3>
-          <p data-i18n="f1_desc">Auto-detects <code>debian</code>/<code>ubuntu</code> admin user and optional <code>deploy</code> user. Validates keys via <code>ssh-keygen</code> before disabling passwords, audits weak/interim keys (<code>ed25519</code>, <code>ecdsa &lt; 384</code>, <code>rsa &lt; 4096</code>), configures post-quantum KEX (<code>--pq-kex prepend|strict|off</code> via <code>sshd -t</code> / <code>ssh -Q kex</code>), writes <code>00-vps-hardening.conf</code>, places <code>Include</code> first, updates <code>ssh.socket</code>, and checks <code>sshd -T</code>.</p>
+          <p data-i18n="f1_desc">Auto-detects <code>debian</code>/<code>ubuntu</code> admin user and optional <code>deploy</code> user. Validates keys via <code>ssh-keygen</code> before disabling passwords, audits weak/interim keys (<code>ed25519</code>, <code>ecdsa &lt; 384</code>, <code>rsa &lt; 4096</code>), and filters OpenSSH's default key exchange algorithms with <code>--pq-kex disable_unsafe</code>. Preserves the order of administrator and provider settings, updates <code>ssh.socket</code>, and checks <code>sshd -T</code>.</p>
         </article>
         <article class="card">
           <span class="card-tag">Firewall &amp; IPS</span>
@@ -924,11 +924,12 @@
             <div class="field-error" id="errPort"></div>
           </div>
           <div class="field">
-            <label for="bPqKex" data-i18n="lbl_pq_kex">SSH PQ KEX (--pq-kex)</label>
+            <label for="bPqKex" data-i18n="lbl_pq_kex">SSH key exchange (--pq-kex)</label>
             <select id="bPqKex">
-              <option value="prepend" selected data-i18n="opt_pq_kex_prepend">prepend (default)</option>
+              <option value="disable_unsafe" selected data-i18n="opt_pq_kex_disable_unsafe">disable_unsafe (default)</option>
+              <option value="prepend" data-i18n="opt_pq_kex_prepend">prepend (allow classical fallback)</option>
               <option value="strict" data-i18n="opt_pq_kex_strict">strict (require PQ-hybrid)</option>
-              <option value="off" data-i18n="opt_pq_kex_off">off (leave untouched)</option>
+              <option value="off" data-i18n="opt_pq_kex_off">off (use site policy)</option>
             </select>
           </div>
           <div class="field">
@@ -1180,7 +1181,7 @@
           sec_features_title: "Built for Real Cloud & KVM VPS Environments",
           sec_features_sub: "Guards against cloud-init drop-in shadowing, provider sysctl overrides, container constraints, and lockout.",
           f1_title: "Lockout-Safe SSH Hardening",
-          f1_desc: "Auto-detects <code>debian</code>/<code>ubuntu</code> admin user and optional <code>deploy</code> user. Validates keys via <code>ssh-keygen</code> before disabling passwords, audits weak/interim keys (<code>ed25519</code>, <code>ecdsa &lt; 384</code>, <code>rsa &lt; 4096</code>), configures post-quantum KEX (<code>--pq-kex prepend|strict|off</code> via <code>sshd -t</code> / <code>ssh -Q kex</code>), writes <code>00-vps-hardening.conf</code>, places <code>Include</code> first, updates <code>ssh.socket</code>, and checks <code>sshd -T</code>.",
+          f1_desc: "Auto-detects <code>debian</code>/<code>ubuntu</code> admin user and optional <code>deploy</code> user. Validates keys via <code>ssh-keygen</code> before disabling passwords, audits weak/interim keys (<code>ed25519</code>, <code>ecdsa &lt; 384</code>, <code>rsa &lt; 4096</code>), and filters OpenSSH's default key exchange algorithms with <code>--pq-kex disable_unsafe</code>. Preserves the order of administrator and provider settings, updates <code>ssh.socket</code>, and checks <code>sshd -T</code>.",
           f2_title: "UFW, nftables & Fail2ban",
           f2_desc: "Choose <code>ufw</code>, a dual-stack <code>/etc/nftables.conf</code> ruleset (<code>nftables-setup</code>), <code>nftables-keep</code>, or <code>none</code>. Fail2ban uses <code>backend = systemd</code> and switches to <code>nftables[type=multiport]</code> automatically in nftables modes.",
           f3_title: "Timezone-Converted Upgrades",
@@ -1215,10 +1216,11 @@
           opt_prompt_en: "Prompt interactively / en",
           lbl_user: "Admin User (--user)",
           lbl_ssh_port: "SSH Port (--ssh-port)",
-          lbl_pq_kex: "SSH PQ KEX (--pq-kex)",
-          opt_pq_kex_prepend: "prepend (default)",
+          lbl_pq_kex: "SSH key exchange (--pq-kex)",
+          opt_pq_kex_disable_unsafe: "disable_unsafe (default)",
+          opt_pq_kex_prepend: "prepend (allow classical fallback)",
           opt_pq_kex_strict: "strict (require PQ-hybrid)",
-          opt_pq_kex_off: "off (leave untouched)",
+          opt_pq_kex_off: "off (use site policy)",
           lbl_firewall: "Firewall (--firewall)",
           lbl_ports: "Extra Ports (--ports)",
           lbl_swap: "Disk Swap (--swap)",
@@ -1301,7 +1303,7 @@
           sec_features_title: "专为云主机与 KVM VPS 实战场景打磨",
           sec_features_sub: "主动处理 cloud-init 配置覆盖、云厂商默认 sysctl、容器权限限制与防锁死校验。",
           f1_title: "防锁死的 SSH 安全加固",
-          f1_desc: "自动识别 <code>debian</code>/<code>ubuntu</code> 管理员与可选 <code>deploy</code> 用户。禁用密码前用 <code>ssh-keygen</code> 校验公钥，对弱密钥/过渡曲线（<code>ed25519</code>、<code>ecdsa &lt; 384</code>、<code>rsa &lt; 4096</code>）输出安全提示，通过 <code>sshd -t</code> / <code>ssh -Q kex</code> 配置后量子密钥交换（<code>--pq-kex prepend|strict|off</code>），写入 <code>00-vps-hardening.conf</code>，前置 <code>Include</code>，更新 <code>ssh.socket</code>，并用 <code>sshd -T</code> 复核。",
+          f1_desc: "自动识别 <code>debian</code>/<code>ubuntu</code> 管理员与可选 <code>deploy</code> 用户。禁用密码前用 <code>ssh-keygen</code> 校验公钥，对弱密钥/过渡曲线（<code>ed25519</code>、<code>ecdsa &lt; 384</code>、<code>rsa &lt; 4096</code>）输出安全提示，并通过 <code>--pq-kex disable_unsafe</code> 筛除 OpenSSH 默认密钥交换算法中的指定算法。保留管理员和服务商配置的原有顺序，更新 <code>ssh.socket</code>，并用 <code>sshd -T</code> 复核。",
           f2_title: "UFW、nftables 与 Fail2ban",
           f2_desc: "可选 <code>ufw</code>、双栈 <code>/etc/nftables.conf</code>（<code>nftables-setup</code>）、<code>nftables-keep</code> 或 <code>none</code>。Fail2ban 默认启用 <code>backend = systemd</code>，并在 nftables 模式下自动切换 <code>nftables[type=multiport]</code>。",
           f3_title: "跨时区自动更新窗口",
@@ -1336,10 +1338,11 @@
           opt_prompt_en: "交互询问 / 默认 en",
           lbl_user: "管理员用户名 (--user)",
           lbl_ssh_port: "SSH 端口 (--ssh-port)",
-          lbl_pq_kex: "SSH 后量子 KEX (--pq-kex)",
-          opt_pq_kex_prepend: "prepend（默认：PQ 混合+经典兼容）",
+          lbl_pq_kex: "SSH 密钥交换 (--pq-kex)",
+          opt_pq_kex_disable_unsafe: "disable_unsafe（默认）",
+          opt_pq_kex_prepend: "prepend（兼容经典算法）",
           opt_pq_kex_strict: "strict（强制 PQ 混合）",
-          opt_pq_kex_off: "off（保持现有配置）",
+          opt_pq_kex_off: "off（沿用站点策略）",
           lbl_firewall: "防火墙模式 (--firewall)",
           lbl_ports: "额外开放端口 (--ports)",
           lbl_swap: "磁盘 Swap (--swap)",
@@ -1618,7 +1621,7 @@
 
       const PRESET_DEFAULTS = {
         recommended: {
-          pqKex: "prepend",
+          pqKex: "disable_unsafe",
           firewall: "ufw",
           swap: "2G",
           zram: "auto",
@@ -1634,7 +1637,7 @@
       };
 
       const BASE_DEFAULTS = {
-        pqKex: "prepend",
+        pqKex: "disable_unsafe",
         firewall: "ufw",
         swap: "2G",
         zram: "auto",

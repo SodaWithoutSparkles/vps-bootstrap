@@ -105,7 +105,14 @@ sudo bash vps-setup.sh \
 
 - **管理员用户与密码**：根据系统自动识别默认管理员用户名（Debian 为 `debian`，Ubuntu 为 `ubuntu`），也支持通过 `--user` 自定义；支持可选登录密码（交互输入、`--password-file` 或配置文件）以及免密 `NOPASSWD` / 密码验证 `sudo`。
 - **无特权 `deploy` 部署用户**：可开关是否创建、自定义用户名，以及选择是否共享 SSH 公钥和/或设置密码。
-- **SSH 公钥自动发现与加固**：自动读取 `SUDO_USER` 或 `/root/.ssh/authorized_keys`（跳过 cloud-init 的 root 拦截提示行）并校验公钥，若缺失则提示粘贴，确认有效后才强制启用仅密钥登录（`PasswordAuthentication no`，可配置 `PermitRootLogin` 与 `SSH_PORT`），并通过 `sshd -t`（不可用时回退 `ssh -Q kex`）动态检测服务端支持的后量子密钥交换算法（如 `mlkem768x25519-sha256`、`sntrup761x25519-sha512`、`sntrup761x25519-sha512@openssh.com`），支持通过 `SSH_PQ_KEX` / `--pq-kex` 配置为 `prepend`（默认提供 PQ 混合并兼容现有经典算法白名单）、`strict`（强制仅允许 PQ 混合 KEX）或 `off`（保持现有配置不变）。同时会对用户公钥及生效的主机公钥进行非阻断检查，针对 `ed25519`、`ecdsa < 384` 及 `rsa < 4096` 输出 NSA `PP-26-4956` 过渡建议提示。配置写入 `/etc/ssh/sshd_config.d/00-vps-hardening.conf`（并确保 `/etc/ssh/sshd_config` 中的 `Include` 位于受管指令行之前），防止 `01-*.conf` 或 `50-cloud-init.conf` 等服务商配置覆盖；若系统启用了 `ssh.socket` 则同步更新端口覆盖配置，并通过 `sshd -t` / `sshd -T` 校验（失败时自动回滚）。
+- **SSH 加固**会自动读取 `SUDO_USER` 或 `/root/.ssh/authorized_keys`（跳过 cloud-init 的 root 拦截提示行）并校验公钥，若缺失则提示粘贴，确认有效后才强制启用仅密钥登录（`PasswordAuthentication no`，可配置 `PermitRootLogin` 与 `SSH_PORT`）。同时会对用户公钥及生效的主机公钥进行非阻断检查，针对 `ed25519`、`ecdsa < 384` 及 `rsa < 4096` 输出 NSA `PP-26-4956` 过渡建议提示。标准配置以通配符 Include 开头时，使用 `00-vps-hardening.conf`。其他布局则在开头单独引入 `/etc/ssh/vps-setup-hardening.inc`，保留管理员和服务商配置的原有顺序。脚本通过 `sshd -t` 和 `sshd -T` 校验配置。更改端口时会保留套接字原有的监听地址。如果 SSH 未在指定端口监听，脚本会回滚配置。
+  - 通过 `SSH_PQ_KEX` / `--pq-kex` 选择密钥交换策略。默认模式 `disable_unsafe` 从已安装的 OpenSSH 默认算法中排除以下算法，保留默认提供的后量子混合算法，并随 OpenSSH 升级采用新的默认配置。以后加入默认配置的经典算法若未列入排除列表，仍可使用。如果客户端与服务端没有共同支持的密钥交换算法，连接将失败。请先在新终端测试登录，再关闭当前会话。
+
+    ```text
+    KexAlgorithms -diffie-hellman-group1-sha1,diffie-hellman-group14-sha1,diffie-hellman-group14-sha256,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha1,diffie-hellman-group-exchange-sha256,ecdh-sha2-nistp256,ecdh-sha2-nistp384,ecdh-sha2-nistp521,curve25519-sha256,curve25519-sha256@libssh.org
+    ```
+
+  - `strict` 仅允许脚本识别且服务端支持的后量子混合算法。`prepend` 将这些算法加入主机当时生效的算法列表。脚本通过 `sshd -t` 检测支持情况，不可用时回退到 `ssh -Q kex`。OpenSSH 采用第一个 `KexAlgorithms` 指令，因此脚本生成的策略可能优先于管理员或服务商配置。选择 `off` 可沿用站点已有策略或 OpenSSH 的默认配置。如果保存的初始化配置设为 `SSH_PQ_KEX=prepend`，请将其改为 `disable_unsafe`，或在应用新策略时传入 `--pq-kex disable_unsafe`。
 - **基于 IP 的时区自动检测**：支持查询 `https://api.ipapi.is` 与 `http://ip-api.com/json`（交互模式下先征求同意，或通过 `--auto-timezone` 启用），展示检测到的 IP、地理位置与时区并支持确认后应用。
 - **防火墙模式选择**：
   - `ufw`：安装并启用 UFW（默认拒绝入站、放行出站，开放 SSH 及 `--ports` 指定的额外端口）。
@@ -116,7 +123,7 @@ sudo bash vps-setup.sh \
 - **常用 CLI 工具**：默认安装 `curl`、`wget`、`nano`、`vim`、`tmux`、`htop`、`git`、`unzip`、`ca-certificates`、`jq`、`rsync` 和 `lsof`（可通过 `--tools` 自定义或 `--no-common-tools` 跳过），并在软件源更新后优先自动安装 `fastfetch`，不可用时降级安装 `neofetch`（可通过 `--no-fetch-tool` 跳过）。
 - **无人值守自动更新与维护窗口换算**：支持包含全部更新源（`origin=*`）、自动清理旧内核与无用依赖、自动重启，并支持将参考维护时间窗口（默认 `Asia/Singapore` / UTC+8 的 `04:00`–`05:30`）自动换算为服务器本地时区（默认 `America/Los_Angeles`），且在每次运行前自动同步夏令时。
 - **系统调优**：
-  - **网络**：默认启用 TCP BBR 与 `fq_codel`（可通过 `--qdisc fq` 切换为 `fq`），启用默认安全的并发连接 sysctl（`ip_local_port_range=10240 65535` 并自动合并现有保留端口及 `SSH_PORT`/`EXTRA_PORTS` 监听端口至 `ip_local_reserved_ports`、`tcp_tw_reuse=1`、`tcp_syncookies=1`），并根据内存容量（`256M`、`512M`、`1G`、`2G+` 四档）自动配置 TCP 缓冲区及 `somaxconn`、`tcp_max_syn_backlog`、`netdev_max_backlog`、`nf_conntrack_max`，写入 `/etc/sysctl.d/99-zzz-network-tuning.conf` 以避免被云厂商默认 sysctl 覆盖。
+  - **网络**：默认启用 TCP BBR 与 `fq_codel`（可通过 `--qdisc fq` 切换为 `fq`），启用默认安全的并发连接 sysctl（`ip_local_port_range=10240 65535` 并自动合并现有保留端口及 `SSH_PORT`/`EXTRA_PORTS` 监听端口至 `ip_local_reserved_ports`、`tcp_tw_reuse=1`、`tcp_syncookies=1`），并根据内存容量（`256M`、`512M`、`1G`、`2G+` 四档）自动配置 TCP 缓冲区及 `somaxconn`、`tcp_max_syn_backlog`、`netdev_max_backlog`、`nf_conntrack_max`，写入 `/etc/sysctl.d/99-zzz-network-tuning.conf` 以避免被云厂商默认 sysctl 覆盖。再次运行时会释放脚本此前添加且已不再需要的预留端口。网络和内存调优会保留当前生效的预留端口，迁移时也会保留旧配置文件中未标记归属的预留端口。
   - **文件描述符上限（可选开启）**：默认关闭（`ENABLE_NOFILE_TUNING="false"`），避免在低内存 VPS 上意外改动 systemd 的 `1024:524288` 默认值；可通过 `--nofile-tuning` 或 `--nofile-limit N`（默认软限制 `65535`、硬限制 `1048576` 且受 `fs.nr_open` 约束）显式写入 `/etc/security/limits.d/99-vps-nofile.conf`。
   - **内存与 Swap**：支持幂等的磁盘 Swap 容量设置（`--swap 2G`，在容器环境中自动安全跳过），以及通过 `systemd-zram-generator`（支持 `zram-tools` 回退）配置 Fedora 风格的 zram 压缩内存交换，默认算法为 `lz4`、容量为 `min(ram * 1.0, 4096)`（`--zram auto|true|false`、`--zram-fraction 1.0`、`--zram-max 4G`）。`vm.swappiness` 默认为 `auto`（启用 zram 时设为 `60` 并设置 `vm.page-cluster=0`；未启用 zram 时设为 `10`）。
   - **日志与磁盘保护**：限制 `systemd-journald` 占用上限（`SystemMaxUse=50M`、`SystemMaxFileSize=10M`、`RuntimeMaxUse=20M`），为 `logrotate` 开启压缩并对 `btmp`/`wtmp` 增加 `maxsize 10M` 限制，同时限制 APT 下载缓存大小（启用无人值守更新时配置 `APT::Periodic::MaxSize` 并执行 `apt-get clean`）。

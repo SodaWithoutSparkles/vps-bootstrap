@@ -21,7 +21,7 @@ SSH_PUBLIC_KEY="${SSH_PUBLIC_KEY:-}"
 SSH_PORT="${SSH_PORT:-22}"
 DISABLE_PASSWORD_AUTH="${DISABLE_PASSWORD_AUTH:-true}"
 PERMIT_ROOT_LOGIN="${PERMIT_ROOT_LOGIN:-no}" # no | prohibit-password | yes
-SSH_PQ_KEX="${SSH_PQ_KEX:-prepend}"       # prepend | strict | off
+SSH_PQ_KEX="${SSH_PQ_KEX:-disable_unsafe}" # disable_unsafe | prepend | strict | off
 
 FIREWALL_MODE="${FIREWALL_MODE:-ufw}" # ufw | nftables-setup | nftables-keep | none
 EXTRA_PORTS="${EXTRA_PORTS:-}"       # comma-separated, e.g. "80/tcp,443/tcp"
@@ -500,53 +500,57 @@ resolve_nofile_limits() {
   printf '%s\t%s\t%s\n' "$eff_soft" "$eff_hard" "$clamped_from"
 }
 
-resolve_ip_local_reserved_ports() {
-  local existing="$1" ssh_port="$2" extra_ports="$3"
-  local -a intervals=() extra_list=() cur_items=()
-  local tok a b
-
-  if [[ -n "$existing" ]]; then
-    IFS=',' read -ra cur_items <<< "${existing//[[:space:]]/}"
-    for tok in "${cur_items[@]}"; do
-      if [[ "$tok" =~ ^([0-9]+)-([0-9]+)$ ]]; then
-        a="${BASH_REMATCH[1]}" b="${BASH_REMATCH[2]}"
-        (( ${#a} <= 5 && ${#b} <= 5 && 10#$a >= 1 && 10#$b <= 65535 && 10#$a <= 10#$b )) && intervals+=("$(( 10#$a )) $(( 10#$b ))")
-      elif [[ "$tok" =~ ^[0-9]+$ ]]; then
-        (( ${#tok} <= 5 && 10#$tok >= 1 && 10#$tok <= 65535 )) && intervals+=("$(( 10#$tok )) $(( 10#$tok ))")
-      fi
-    done
-  fi
-
-  if validate_port "$ssh_port" && (( ssh_port >= 10240 )); then
-    intervals+=("${ssh_port} ${ssh_port}")
-  fi
-
-  if [[ -n "$extra_ports" ]] && parse_extra_ports "$extra_ports" "ufw" extra_list; then
-    for tok in "${extra_list[@]}"; do
-      if [[ "$tok" =~ ^([0-9]+):([0-9]+)/(tcp|udp)$ ]]; then
-        a="${BASH_REMATCH[1]}" b="${BASH_REMATCH[2]}"
-        if (( b >= 10240 )); then
-          (( a < 10240 )) && a=10240
-          intervals+=("${a} ${b}")
-        fi
-      elif [[ "$tok" =~ ^([0-9]+)(/(tcp|udp))?$ ]]; then
-        a="${BASH_REMATCH[1]}"
-        (( a >= 10240 )) && intervals+=("${a} ${a}")
-      fi
-    done
-  fi
-
-  (( ${#intervals[@]} > 0 )) || return 0
-
-  printf '%s\n' "${intervals[@]}" | sort -k1,1n -k2,2n | awk '
-    NR == 1 { s = $1; e = $2; next }
-    $1 <= e + 1 { if ($2 > e) e = $2; next }
-    { out = (out ? out "," : "") (s == e ? s : s "-" e); s = $1; e = $2 }
-    END {
-      if (NR > 0) {
-        out = (out ? out "," : "") (s == e ? s : s "-" e)
-        printf "%s", out
+plan_reserved_ports() {
+  # An older drop-in may contain reservations that never reached the kernel.
+  local live="$1" previous_owned="$2" ssh_port="$3" extra_ports="$4" legacy="${5:-}"
+  awk -v live="$live" -v owned="$previous_owned" -v listeners="${ssh_port},${extra_ports}" -v legacy="$legacy" '
+    function add_ranges(list, counts, floor,   tokens, n, i, bounds, first, last) {
+      gsub(/[[:space:]]/, "", list)
+      n = split(list, tokens, ",")
+      for (i = 1; i <= n; i++) {
+        sub(/\/(tcp|udp)$/, "", tokens[i])
+        if (tokens[i] !~ /^[0-9]+([:-][0-9]+)?$/) continue
+        split(tokens[i], bounds, /[:-]/)
+        first = bounds[1] + 0
+        last = (2 in bounds) ? bounds[2] + 0 : first
+        if (first < floor) first = floor
+        if (first > last || last > 65535) continue
+        counts[first]++
+        counts[last + 1]--
+        if (floor == 10240) has_listener = 1
       }
+    }
+
+    function collect(set, present, port,   first, last, interval) {
+      if (present) {
+        if (!(set in starts)) starts[set] = port
+      } else if (set in starts) {
+        first = starts[set]
+        last = port - 1
+        interval = (first == last) ? first : first "-" last
+        result[set] = result[set] (length(result[set]) ? "," : "") interval
+        delete starts[set]
+      }
+    }
+
+    BEGIN {
+      add_ranges(live, live_changes, 0)
+      add_ranges(owned, owned_changes, 0)
+      add_ranges(listeners, listener_changes, 10240)
+      add_ranges(legacy, legacy_changes, 0)
+      for (port = 0; port <= 65536; port++) {
+        if (port in live_changes) active += live_changes[port]
+        if (port in owned_changes) previous += owned_changes[port]
+        if (port in listener_changes) wanted += listener_changes[port]
+        if (port in legacy_changes) inherited += legacy_changes[port]
+        external = (active > 0 || inherited > 0) && previous == 0
+        added = wanted > 0 && !external
+        collect("effective", external || added, port)
+        collect("added", added, port)
+        collect("pending", previous > 0 || added, port)
+        collect("legacy", inherited > 0 && previous == 0, port)
+      }
+      printf "%s|%s|%s|%d|%s\n", result["effective"], result["added"], result["pending"], has_listener, result["legacy"]
     }
   '
 }
@@ -1160,15 +1164,15 @@ fetch_pack_payload() {
   elif [[ "$_fp_base" =~ ^https?://[^[:space:]]+$ ]]; then
     _fp_src="${_fp_base%/}/${_fp_filename}"
     local _fp_primary_valid_fail=0
-    if ! _fp_payload="$(http_get "$_fp_src")" || [[ -z "$_fp_payload" ]]; then
-      :
-    elif ! _fp_err="$("$_fp_validator" "$_fp_src" <<< "$_fp_payload" 2>&1 >/dev/null)"; then
+    _fp_payload="$(http_get "$_fp_src")" || _fp_payload=""
+    if [[ -n "$_fp_payload" ]] && ! _fp_err="$("$_fp_validator" "$_fp_src" <<< "$_fp_payload" 2>&1 >/dev/null)"; then
       _fp_primary_valid_fail=1
     fi
     if [[ -z "$_fp_payload" ]] || (( _fp_primary_valid_fail )); then
       if [[ "${_fp_base%/}" == "${_fp_def%/}" && -n "$_fp_fb" ]]; then
         local _fp_fb_src="${_fp_fb%/}/${_fp_filename}" _fp_fb_payload="" _fp_fb_err=""
-        if _fp_fb_payload="$(http_get "$_fp_fb_src")" && [[ -n "$_fp_fb_payload" ]] && _fp_fb_err="$("$_fp_validator" "$_fp_fb_src" <<< "$_fp_fb_payload" 2>&1 >/dev/null)"; then
+        _fp_fb_payload="$(http_get "$_fp_fb_src")" || _fp_fb_payload=""
+        if [[ -n "$_fp_fb_payload" ]] && _fp_fb_err="$("$_fp_validator" "$_fp_fb_src" <<< "$_fp_fb_payload" 2>&1 >/dev/null)"; then
           warn "Could not load '${_fp_src}'; using fallback '${_fp_fb_src}'."
           _fp_src="$_fp_fb_src"
           _fp_payload="$_fp_fb_payload"
@@ -1353,7 +1357,7 @@ usage() {
   usage_opt "    --ssh-port PORT"           L10N_USAGE_OPT_SSH_PORT        "SSH port (default: 22)"
   usage_opt "    --disable-password-auth BOOL" L10N_USAGE_OPT_DISABLE_PW_AUTH "Ban SSH password auth (default: true)"
   usage_opt "    --root-login MODE"         L10N_USAGE_OPT_ROOT_LOGIN      "PermitRootLogin: no | prohibit-password | yes (default: no)"
-  usage_opt "    --pq-kex MODE"             L10N_USAGE_OPT_PQ_KEX          "Post-quantum SSH KEX: prepend | strict | off (default: prepend)"
+  usage_opt "    --pq-kex MODE"             L10N_USAGE_OPT_PQ_KEX          "SSH key exchange mode (disable_unsafe | prepend | strict | off, default disable_unsafe)"
   echo ""
   echo_t L10N_USAGE_SEC_FIREWALL "  Firewall & Fail2ban:"
   usage_opt "    --firewall MODE"           L10N_USAGE_OPT_FIREWALL        "ufw | nftables-setup | nftables-keep | none (default: ufw)"
@@ -1506,7 +1510,7 @@ parse_args() {
       --disable-password-auth) DISABLE_PASSWORD_AUTH="$(normalize_bool "$2")" || die_t L10N_ERR_ARG_INVALID_BOOL "Invalid bool: {1}" "$2"; shift 2 ;;
       --root-login) PERMIT_ROOT_LOGIN="$2"; shift 2 ;;
       --pq-kex)
-        [[ $# -ge 2 ]] || die_t L10N_ERR_VAL_SSH_PQ_KEX "Invalid SSH_PQ_KEX: {1} (expected prepend, strict, or off)" ""
+        [[ $# -ge 2 ]] || die_t L10N_ERR_VAL_SSH_PQ_KEX "Invalid SSH_PQ_KEX '{1}'. Choose disable_unsafe, prepend, strict, or off." ""
         SSH_PQ_KEX="$2"; shift 2
         ;;
       --pq-kex=*) SSH_PQ_KEX="${1#*=}"; shift ;;
@@ -1702,16 +1706,18 @@ gather_interactive_options() {
   done
 
   while true; do
-    echo_t L10N_PQ_KEX_MENU_TITLE "SSH post-quantum KEX options:"
-    echo_t L10N_PQ_KEX_MENU_1 "  1) prepend - Offer PQ-hybrid KEX with classical compatibility (default)"
+    echo_t L10N_PQ_KEX_MENU_TITLE "SSH key exchange options"
+    echo_t L10N_PQ_KEX_MENU_1 "  1) prepend - Offer PQ-hybrid KEX with classical compatibility"
     echo_t L10N_PQ_KEX_MENU_2 "  2) strict  - Require PQ-hybrid KEX only (rejects clients without sntrup761/mlkem768)"
     echo_t L10N_PQ_KEX_MENU_3 "  3) off     - Leave existing KexAlgorithms configuration untouched"
-    prompt_val_t SSH_PQ_KEX "${SSH_PQ_KEX,,}" L10N_PROMPT_SSH_PQ_KEX "SSH PQ KEX mode"
+    echo_t L10N_PQ_KEX_MENU_4 "  4) disable_unsafe - Exclude listed classical algorithms from the OpenSSH defaults (default)"
+    prompt_val_t SSH_PQ_KEX "${SSH_PQ_KEX,,}" L10N_PROMPT_SSH_PQ_KEX "SSH key exchange mode"
     case "${SSH_PQ_KEX,,}" in
       1|prepend) SSH_PQ_KEX="prepend"; break ;;
       2|strict)  SSH_PQ_KEX="strict"; break ;;
       3|off)     SSH_PQ_KEX="off"; break ;;
-      *) warn_t L10N_WARN_CHOOSE_SSH_PQ_KEX "Choose: prepend, strict, or off." ;;
+      4|disable_unsafe) SSH_PQ_KEX="disable_unsafe"; break ;;
+      *) warn_t L10N_WARN_CHOOSE_SSH_PQ_KEX "Choose disable_unsafe, prepend, strict, or off." ;;
     esac
   done
 
@@ -1859,8 +1865,8 @@ validate_all_inputs() {
     *) die_t L10N_ERR_VAL_ROOT_LOGIN "Invalid PERMIT_ROOT_LOGIN: {1}" "$PERMIT_ROOT_LOGIN" ;;
   esac
   case "${SSH_PQ_KEX,,}" in
-    prepend|strict|off) SSH_PQ_KEX="${SSH_PQ_KEX,,}" ;;
-    *) die_t L10N_ERR_VAL_SSH_PQ_KEX "Invalid SSH_PQ_KEX: {1} (expected prepend, strict, or off)" "$SSH_PQ_KEX" ;;
+    disable_unsafe|prepend|strict|off) SSH_PQ_KEX="${SSH_PQ_KEX,,}" ;;
+    *) die_t L10N_ERR_VAL_SSH_PQ_KEX "Invalid SSH_PQ_KEX '{1}'. Choose disable_unsafe, prepend, strict, or off." "$SSH_PQ_KEX" ;;
   esac
   case "$FIREWALL_MODE" in
     ufw|nftables-setup|nftables-keep|none) ;;
@@ -2004,7 +2010,147 @@ configure_users() {
   fi
 }
 
-configure_ssh_hardening() {
+# Read resolved socket addresses from systemd, which handles vendor units, generators
+# and local drop-ins. Keep non-IP sockets and all binding options from the base unit.
+plan_ssh_socket_port() {
+  # With no replacement port, render the current unit for comparison.
+  local port="$1" destination="$2" entries entry address kind target endpoint new_port scope escaped
+  local -n planned_endpoints="$3"
+  planned_endpoints=()
+  local -A seen=()
+  entries="$(systemctl show --property=Listen --value ssh.socket)" || return 1
+  printf '# Managed by vps-setup.sh\n[Socket]\nListenStream=\n' > "$destination" || return 1
+  while IFS= read -r entry; do
+    [[ "$entry" =~ ^(.+)' ('([[:alpha:]]+)')'$ ]] || return 1
+    address="${BASH_REMATCH[1]}" kind="${BASH_REMATCH[2]}" target="$address" endpoint=""
+    if [[ "$kind" == Stream ]]; then
+      if [[ "$address" =~ ^(\[[^]]+\]|[0-9.]+):([0-9]+)(%[^[:space:]]+)?$ ]]; then
+        new_port="${port:-${BASH_REMATCH[2]}}" scope="${BASH_REMATCH[3]}"
+        target="${BASH_REMATCH[1]}:$new_port$scope"
+        endpoint="${BASH_REMATCH[1]}$scope:$new_port"
+      elif [[ "$address" =~ ^(\*:)?([0-9]+)$ ]]; then
+        new_port="${port:-${BASH_REMATCH[2]}}"
+        target="$new_port"
+        endpoint="[::]:$new_port"
+        [[ -e /proc/net/if_inet6 ]] || endpoint="0.0.0.0:$new_port"
+      elif [[ "$address" != /* && "$address" != @* && "$address" != vsock:* ]]; then
+        return 1
+      fi
+      if [[ -n "$endpoint" ]]; then
+        if [[ -z "${seen["$kind $target"]:-}" ]]; then
+          planned_endpoints+=("$endpoint")
+        fi
+      fi
+    fi
+    [[ -z "${seen["$kind $target"]:-}" ]] || continue
+    seen["$kind $target"]=1
+    escaped="${target//%/%%}"
+    printf 'Listen%s=%s\n' "$kind" "$escaped" >> "$destination" || return 1
+  done <<< "$entries"
+  (( ${#planned_endpoints[@]} > 0 ))
+}
+
+# systemd expands SSHD_OPTS before starting sshd. Read the flags of the
+# resulting listener so unit overrides and changes since its last run count.
+sshd_listener_family_flag() {
+  local pid="$1" title family="" option setting OPTIND=1 flattened=false ambiguous=false
+  local -a argv=()
+  [[ "$pid" =~ ^[1-9][0-9]*$ && -r "/proc/$pid/cmdline" ]] || return 0
+  mapfile -d '' -t argv < "/proc/$pid/cmdline" || return 0
+  if [[ "${argv[0]:-}" == "sshd: "* ]]; then
+    # OpenSSH joins argv with spaces when setting its process title. A flag
+    # after a free-text argument might be part of that argument.
+    title="${argv[0]#sshd: }"
+    title="${title% \[listener\]*}"
+    read -ra argv <<< "$title"
+    flattened=true
+  fi
+  [[ "${argv[0]:-}" == sshd || "${argv[0]:-}" == */sshd ]] || return 0
+  while getopts ':46Ddeiqrb:c:E:f:g:h:k:o:p:u:' option "${argv[@]:1}"; do
+    case "$option" in
+      4|6)
+        [[ "$ambiguous" == false || "$family" == "-$option" ]] || return 0
+        family="-$option"
+        ;;
+      o)
+        setting="${OPTARG,,}"
+        if [[ "$flattened" == true && "$setting" == addressfamily ]]; then
+          setting+=" ${argv[OPTIND]:-}"
+          (( ++OPTIND ))
+        fi
+        if [[ "${setting,,}" =~ ^addressfamily[[:space:]=]+(inet|inet6|any)$ ]]; then
+          if [[ -z "$family" && "$ambiguous" == false ]]; then
+            family="-oAddressFamily=${BASH_REMATCH[1]}"
+          fi
+        else
+          ambiguous="$flattened"
+        fi
+        ;;
+      c|E|f|h) ambiguous="$flattened" ;;
+      '?'|':') return 0 ;;
+    esac
+  done
+  printf '%s' "$family"
+}
+
+sshd_listen_endpoints() {
+  # A port-qualified ListenAddress ignores Port. Require the requested port
+  # on every address in the effective configuration.
+  awk -v port="$1" '
+    $1 == "listenaddress" {
+      endpoint = $2
+      sub(/:[0-9]+$/, ":" port, endpoint)
+      needed[endpoint] = 1
+      if ($2 == endpoint) listening[endpoint] = 1
+    }
+    END {
+      for (endpoint in needed) if (!(endpoint in listening)) exit
+      for (endpoint in needed) print endpoint
+    }
+  '
+}
+
+# Check the actual sockets as well as sshd's configuration: sshd can start after
+# successfully binding just one of several addresses. Another process on the new
+# port must not be mistaken for the SSH listener.
+verify_ssh_listener_ownership() {
+  local port="$1" pid="$2" endpoint family sockets actual checked=0
+  shift 2
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  local -A by_family=()
+  for endpoint in "$@"; do
+    family=4
+    if [[ "$endpoint" == '['* ]]; then
+      family=6
+      [[ "$endpoint" == "[::]:$port" && ! -e /proc/net/if_inet6 ]] && continue
+      # sshd writes a link-local zone inside brackets, ss writes it after them.
+      if [[ "$endpoint" =~ ^\[([^]%]+)%([^]]+)\](:[0-9]+)$ ]]; then
+        endpoint="[${BASH_REMATCH[1]}]%${BASH_REMATCH[2]}${BASH_REMATCH[3]}"
+      fi
+    fi
+    if [[ ! -v by_family[$family] ]]; then
+      sockets="$(ss "-$family" -H -lntp "sport = :$port")" || return 1
+      by_family[$family]="$(awk -v pid="$pid" 'index($0, "pid=" pid ",") {print $4}' <<< "$sockets")"
+    fi
+    while IFS= read -r actual; do
+      # BindToDevice appears in ss even when the configured IP has no zone.
+      if [[ "$endpoint" != *%* && "$actual" == *%* ]]; then
+        actual="${actual%%%*}:$port"
+      fi
+      if [[ "$actual" == "*:$port" ]]; then
+        if [[ "$family" == 6 ]]; then actual="[::]:$port"; else actual="0.0.0.0:$port"; fi
+      fi
+      if [[ "$actual" == "$endpoint" ]]; then
+        (( ++checked ))
+        continue 2
+      fi
+    done <<< "${by_family[$family]}"
+    return 1
+  done
+  (( checked > 0 ))
+}
+
+configure_ssh_hardening() (
   step_t L10N_STEP_SSH "SSH Hardening"
   local admin_home admin_ak
   admin_home="$(getent passwd "$ADMIN_USER" | cut -d: -f6)"
@@ -2016,85 +2162,125 @@ configure_ssh_hardening() {
     fi
   fi
 
-  # Debian/Ubuntu need /run/sshd for sshd -t / sshd -T if not yet created
-  mkdir -p /run/sshd /etc/ssh/sshd_config.d
+  local main_cfg="/etc/ssh/sshd_config" dropin_dir="/etc/ssh/sshd_config.d"
+  local direct_cfg="/etc/ssh/vps-setup-hardening.inc"
+  local socket_cfg="/etc/systemd/system/ssh.socket.d/zz-vps-setup-port.conf"
+  local old_socket_cfg="/etc/systemd/system/ssh.socket.d/override.conf"
+  mkdir -p /run/sshd "$dropin_dir"
+  main_cfg="$(realpath -e -- "$main_cfg")"
+  local lock_fd
+  exec {lock_fd}< "$dropin_dir"
+  flock -x "$lock_fd"
 
-  local cfg="/etc/ssh/sshd_config.d/00-vps-hardening.conf"
-  local legacy_cfg="/etc/ssh/sshd_config.d/99-hardening.conf"
-  local main_cfg="/etc/ssh/sshd_config"
-  local ssh_bak_dir=""
-  ssh_bak_dir="$(mktemp -d)"
-  local had_cfg=0 had_legacy_cfg=0 had_main_cfg=0
-  if [[ -e "$cfg" || -L "$cfg" ]]; then
-    had_cfg=1
-    cp -a "$cfg" "$ssh_bak_dir/00-vps-hardening.conf"
+  local ssh_unit="" candidate
+  for candidate in ssh.service sshd.service; do
+    if systemctl list-unit-files "$candidate" --no-legend | awk '{print $1}' | grep -Fx "$candidate" >/dev/null; then
+      ssh_unit="$candidate"
+      break
+    fi
+  done
+  [[ -n "$ssh_unit" ]] || die_t L10N_ERR_SSH_NO_UNIT "Could not identify ssh/sshd systemd service to reload."
+
+  local service_active=false socket_active=false manage_socket=false
+  local -a previous_units=()
+  if systemctl is-active --quiet ssh.socket 2>/dev/null; then
+    socket_active=true
+    previous_units+=(ssh.socket)
   fi
-  if [[ -e "$legacy_cfg" || -L "$legacy_cfg" ]]; then
-    had_legacy_cfg=1
-    cp -a "$legacy_cfg" "$ssh_bak_dir/99-hardening.conf"
+  if systemctl is-active --quiet "$ssh_unit"; then
+    service_active=true
+    previous_units+=("$ssh_unit")
   fi
-  if [[ -e "$main_cfg" || -L "$main_cfg" ]]; then
-    had_main_cfg=1
-    cp -a "$main_cfg" "$ssh_bak_dir/sshd_config"
+  if [[ "$socket_active" == true ]] || systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
+    manage_socket=true
   fi
 
-  _restore_ssh_configs() {
-    if (( had_cfg )); then
-      cp -a "$ssh_bak_dir/00-vps-hardening.conf" "$cfg"
-    else
-      rm -f "$cfg"
+  # Retain the distribution drop-in on the usual layout. Else include only our
+  # own file early, keeping all administrator/provider Includes in their original order.
+  local cfg="$dropin_dir/00-vps-hardening.conf" legacy_cfg="$dropin_dir/99-hardening.conf"
+  local first_include managed_include="Include $direct_cfg"
+  first_include="$(awk '/^[[:space:]]*(#|$)/ {next} {if (tolower($1) == "include") print $2; exit}' "$main_cfg")"
+  local -a files=("$main_cfg" "$cfg" "$legacy_cfg")
+  if [[ "$first_include" != "$dropin_dir/*.conf" ]] || grep -Fxq "$managed_include" "$main_cfg"; then
+    cfg="$direct_cfg"
+    files+=("$direct_cfg")
+  fi
+  local legacy_socket=false old_socket_text
+  if [[ -f "$old_socket_cfg" ]]; then
+    old_socket_text="$(< "$old_socket_cfg")"
+    # Only older releases wrote this generic filename. Its contents alone
+    # also match valid administrator-authored port overrides.
+    if [[ "$old_socket_text" =~ ^\[Socket\]$'\nListenStream=\nListenStream='[0-9]+$ ]] &&
+       grep -Fqxs -e '# Managed by vps-setup.sh' -e '# Managed by vps-setup.sh (00-* ensures precedence over provider drop-ins)' \
+         "$dropin_dir/00-vps-hardening.conf" "$legacy_cfg" "$direct_cfg"; then
+      legacy_socket=true
     fi
-    if (( had_legacy_cfg )); then
-      cp -a "$ssh_bak_dir/99-hardening.conf" "$legacy_cfg"
-    else
-      rm -f "$legacy_cfg"
-    fi
-    if (( had_main_cfg )); then
-      cp -a "$ssh_bak_dir/sshd_config" "$main_cfg"
-    fi
-    rm -rf "$ssh_bak_dir"
-    unset -f _restore_ssh_configs
-  }
+  fi
+  if [[ "$manage_socket" == true ]]; then
+    files+=("$socket_cfg")
+    [[ "$legacy_socket" == false ]] || files+=("$old_socket_cfg")
+  fi
 
-  # Remove our managed drop-ins while probing daemon KEX support and baseline allowlist
-  # so a previous run does not shadow the host's underlying KexAlgorithms policy.
-  # OpenSSH uses first-match-wins: 00-vps-hardening.conf sorts before provider files (e.g. 01-*, 50-cloud-init.conf).
-  rm -f "$cfg" "$legacy_cfg"
-
-  local pq_kex="" base_kex="" merged_kex="" effective_kex_line="" wrote_kex="false"
-  if [[ "$SSH_PQ_KEX" != "off" ]]; then
-    pq_kex="$(detect_pq_kex_algorithms)"
-    if [[ "$SSH_PQ_KEX" == "strict" && -z "$pq_kex" ]]; then
-      _restore_ssh_configs
-      die_t L10N_ERR_SSH_NO_PQ_KEX "Cannot enforce strict post-quantum KEX (SSH_PQ_KEX=strict): no supported PQ-hybrid KEX algorithms detected on this host."
+  local backup file activation_started=false
+  backup="$(mktemp -d)"
+  trap 'rm -rf -- "$backup"' EXIT
+  for file in "${files[@]}"; do
+    if [[ -e "$file" || -L "$file" ]]; then
+      mkdir -p -- "$backup${file%/*}"
+      cp -a -- "$file" "$backup$file"
     fi
-    if [[ "$SSH_PQ_KEX" == "prepend" && -n "$pq_kex" ]]; then
-      base_kex="$(sshd -T 2>/dev/null | awk '$1=="kexalgorithms"{print $2; exit}')"
-      if [[ -n "$base_kex" ]]; then
-        merged_kex="$pq_kex"
-        local -a _base_algos=()
-        local _base_alg=""
-        IFS=',' read -ra _base_algos <<< "$base_kex"
-        for _base_alg in "${_base_algos[@]}"; do
-          [[ -n "$_base_alg" ]] || continue
-          if [[ ",${merged_kex}," != *",${_base_alg},"* ]]; then
-            merged_kex="${merged_kex},${_base_alg}"
-          fi
-        done
-        effective_kex_line="KexAlgorithms ${merged_kex}"
+  done
+
+  restore_ssh_on_exit() {
+    local status="$1" failed=false saved
+    trap - EXIT
+    trap '' HUP INT TERM
+    set +e
+    for file in "${files[@]}"; do
+      saved="$backup$file"
+      if [[ -e "$saved" || -L "$saved" ]]; then
+        cp -aT --remove-destination -- "$saved" "$file" || failed=true
       else
-        effective_kex_line="KexAlgorithms ^${pq_kex}"
+        rm -f -- "$file" || failed=true
       fi
-      wrote_kex="true"
-    elif [[ "$SSH_PQ_KEX" == "strict" ]]; then
-      effective_kex_line="KexAlgorithms ${pq_kex}"
-      wrote_kex="true"
+    done
+    if [[ "$activation_started" == true && "$failed" == false ]]; then
+      if [[ "$manage_socket" == true ]]; then
+        systemctl daemon-reload || failed=true
+      fi
+      if [[ "$service_active" == false ]] && systemctl is-active --quiet "$ssh_unit"; then
+        systemctl stop "$ssh_unit" || failed=true
+      fi
+      if [[ "$socket_active" == false ]] && systemctl is-active --quiet ssh.socket; then
+        systemctl stop ssh.socket || failed=true
+      fi
+      if (( ${#previous_units[@]} )); then
+        systemctl restart "${previous_units[@]}" || failed=true
+      fi
     fi
-  fi
+    if [[ "$failed" == true ]]; then
+      warn_t L10N_WARN_SSH_RESTORE_FAILED "SSH rollback was incomplete. Previous configuration files are in {1}." "$backup"
+    else
+      rm -rf -- "$backup"
+      warn_t L10N_WARN_SSH_RESTORED "Restored the previous SSH configuration."
+    fi
+    exit "$status"
+  }
+  trap 'restore_ssh_on_exit "$?"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
 
+  # Install the requested authentication settings first, so sshd can read the
+  # site's underlying KEX policy without a directive from an earlier run.
+  local staged_cfg="$backup/candidate"
   {
-    echo "# Managed by vps-setup.sh (00-* ensures precedence over provider drop-ins)"
-    echo "Port ${SSH_PORT}"
+    if [[ "$legacy_socket" == true && "$manage_socket" == false ]]; then
+      # An inactive socket may still need migration on a later run.
+      echo "# Managed by vps-setup.sh"
+    else
+      echo "# Managed by vps-setup.sh (SSH hardening)"
+    fi
     echo "PermitRootLogin ${PERMIT_ROOT_LOGIN}"
     echo "PubkeyAuthentication yes"
     if [[ "$DISABLE_PASSWORD_AUTH" == "true" ]]; then
@@ -2104,102 +2290,156 @@ configure_ssh_hardening() {
     else
       echo "PasswordAuthentication yes"
     fi
-    if [[ -n "$effective_kex_line" ]]; then
-      echo "$effective_kex_line"
+  } > "$staged_cfg"
+  install -m 0644 -- "$staged_cfg" "$cfg"
+  if [[ "$cfg" == "$direct_cfg" ]]; then
+    if [[ "$first_include" != "$direct_cfg" ]]; then
+      cp --preserve=all -- "$main_cfg" "$backup/candidate-main"
+      awk -v line="$managed_include" 'BEGIN {print line} $0 != line' "$main_cfg" > "$backup/candidate-main"
+      mv -fT -- "$backup/candidate-main" "$main_cfg"
     fi
-  } > "$cfg"
+    rm -f -- "$dropin_dir/00-vps-hardening.conf"
+  fi
+  rm -f -- "$legacy_cfg"
 
-  # Ensure sshd_config includes sshd_config.d BEFORE any conflicting directives we manage
-  local inc_line first_auth_line directive_re
-  directive_re='Port|PermitRootLogin|PasswordAuthentication|KbdInteractiveAuthentication|PubkeyAuthentication|AuthenticationMethods'
-  [[ "$wrote_kex" == "true" ]] && directive_re="${directive_re}|KexAlgorithms"
-  inc_line="$(awk '/^[[:space:]]*Include[[:space:]]+\/etc\/ssh\/sshd_config\.d\/\*\.conf/ {print NR; exit}' "$main_cfg")"
-  first_auth_line="$(awk -v re="$directive_re" '$0 ~ "^[[:space:]]*(" re ")([[:space:]]|=)" {print NR; exit}' "$main_cfg")"
-  if [[ -z "$inc_line" ]] || { [[ -n "$first_auth_line" ]] && (( inc_line > first_auth_line )); }; then
-    warn_t L10N_WARN_PREPEND_SSH_INCLUDE "Prepending Include /etc/ssh/sshd_config.d/*.conf at top of /etc/ssh/sshd_config so hardening takes precedence."
-    sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' "$main_cfg"
+  local -a socket_endpoints=()
+  if [[ "$manage_socket" == true ]]; then
+    # Reload the site's socket layout without our old overrides. The staged
+    # sshd config also omits our Port so Ubuntu's generator sees the site defaults.
+    rm -f -- "$socket_cfg"
+    [[ "$legacy_socket" == false ]] || rm -f -- "$old_socket_cfg"
+    activation_started=true
+    systemctl daemon-reload
+    plan_ssh_socket_port "$SSH_PORT" "$backup/socket-candidate" socket_endpoints ||
+      die_t L10N_ERR_SSH_SOCKET_LISTEN "Could not resolve SSH socket listener addresses for port {1}." "$SSH_PORT"
   fi
 
-  local sshd_test_out=""
-  if ! sshd_test_out="$(sshd -t 2>&1)"; then
-    _restore_ssh_configs
-    [[ -n "$sshd_test_out" ]] && printf '%s\n' "$sshd_test_out" >&2
-    die_t L10N_ERR_SSH_TEST_FAILED "Generated SSH configuration failed sshd -t validation; restored previous files."
+  printf 'Port %s\n' "$SSH_PORT" >> "$staged_cfg"
+  local pq_kex="" kex_directive="" expected_kex="" sshd_eff="" eff_kex="" eff_root="" eff_pw=""
+  local algo
+  if [[ "$SSH_PQ_KEX" == "disable_unsafe" ]]; then
+    local -a excluded_kex=(
+      diffie-hellman-group1-sha1
+      diffie-hellman-group14-sha1
+      diffie-hellman-group14-sha256
+      diffie-hellman-group16-sha512
+      diffie-hellman-group18-sha512
+      diffie-hellman-group-exchange-sha1
+      diffie-hellman-group-exchange-sha256
+      ecdh-sha2-nistp256
+      ecdh-sha2-nistp384
+      ecdh-sha2-nistp521
+      curve25519-sha256
+      curve25519-sha256@libssh.org
+    )
+    kex_directive="$(IFS=,; printf -- '-%s' "${excluded_kex[*]}")"
+    if ! expected_kex="$(sshd -T -o "KexAlgorithms=$kex_directive" | awk '$1=="kexalgorithms"{print $2}')" ||
+       [[ -z "$expected_kex" ]]; then
+      die_t L10N_ERR_SSH_KEX_EXCLUSIONS "OpenSSH could not apply the KEX exclusions with any algorithms remaining. Update OpenSSH or select another --pq-kex mode."
+    fi
+    # Some OpenSSH releases fall back to their defaults when subtraction leaves an empty list.
+    for algo in "${excluded_kex[@]}"; do
+      if [[ ",$expected_kex," == *",$algo,"* ]]; then
+        die_t L10N_ERR_SSH_KEX_EXCLUDED "OpenSSH still allows excluded key exchange algorithm '{1}'. Update OpenSSH or select another --pq-kex mode." "$algo"
+      fi
+    done
+  elif [[ "$SSH_PQ_KEX" != "off" ]]; then
+    pq_kex="$(detect_pq_kex_algorithms)"
+    if [[ "$SSH_PQ_KEX" == "strict" && -z "$pq_kex" ]]; then
+      die_t L10N_ERR_SSH_NO_PQ_KEX "Cannot enforce strict post-quantum KEX (SSH_PQ_KEX=strict): no supported PQ-hybrid KEX algorithms detected on this host."
+    fi
+    expected_kex="$pq_kex"
+    if [[ "$SSH_PQ_KEX" == "prepend" && -n "$pq_kex" ]]; then
+      sshd_eff="$(sshd -T)"
+      local base_kex
+      base_kex="$(awk '$1=="kexalgorithms"{print $2}' <<< "$sshd_eff")"
+      [[ -n "$base_kex" ]] || die_t L10N_ERR_SSH_KEX_BASELINE "Could not read the existing SSH KexAlgorithms policy."
+      local -a base_algos=()
+      IFS=',' read -ra base_algos <<< "$base_kex"
+      for algo in "${base_algos[@]}"; do
+        if [[ ",$expected_kex," != *",$algo,"* ]]; then
+          expected_kex+=",$algo"
+        fi
+      done
+    fi
+    kex_directive="$expected_kex"
   fi
+  if [[ -n "$kex_directive" ]]; then
+    printf 'KexAlgorithms %s\n' "$kex_directive" >> "$staged_cfg"
+  fi
+  install -m 0644 -- "$staged_cfg" "$cfg"
 
-  # Verify effective sshd configuration actually honors our policy (first-match-wins sanity check)
-  local sshd_eff="" eff_root="" eff_pw="" eff_kex=""
-  if ! sshd_eff="$(sshd -T 2>&1)"; then
-    _restore_ssh_configs
-    [[ -n "$sshd_eff" ]] && printf '%s\n' "$sshd_eff" >&2
-    die_t L10N_ERR_SSH_TEST_FAILED "Generated SSH configuration failed sshd -T validation; restored previous files."
-  fi
+  sshd -t
+  sshd_eff="$(sshd -T)"
   eff_root="$(awk '$1=="permitrootlogin"{print $2}' <<< "$sshd_eff")"
   eff_pw="$(awk '$1=="passwordauthentication"{print $2}' <<< "$sshd_eff")"
   eff_kex="$(awk '$1=="kexalgorithms"{print $2}' <<< "$sshd_eff")"
   if [[ "$eff_root" != "$PERMIT_ROOT_LOGIN" ]]; then
-    _restore_ssh_configs
     die_t L10N_ERR_SSH_EFF_ROOT "Effective sshd PermitRootLogin is '{1}' (expected '{2}'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_root" "$PERMIT_ROOT_LOGIN"
   fi
   if [[ "$DISABLE_PASSWORD_AUTH" == "true" && "$eff_pw" != "no" ]]; then
-    _restore_ssh_configs
     die_t L10N_ERR_SSH_EFF_PW "Effective sshd PasswordAuthentication is '{1}' (expected 'no'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_pw"
   fi
-  if [[ "$SSH_PQ_KEX" == "strict" ]]; then
-    [[ -n "$eff_kex" ]] || {
-      _restore_ssh_configs
-      die_t L10N_ERR_SSH_EFF_KEX_STRICT "Effective sshd KexAlgorithms ('{1}') does not strictly enforce post-quantum-hybrid KEX ('{2}'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_kex" "$pq_kex"
-    }
-    local -a _eff_algos=()
-    local _eff_alg=""
-    IFS=',' read -ra _eff_algos <<< "$eff_kex"
-    for _eff_alg in "${_eff_algos[@]}"; do
-      if [[ ",${pq_kex}," != *",${_eff_alg},"* ]]; then
-        _restore_ssh_configs
-        die_t L10N_ERR_SSH_EFF_KEX_STRICT "Effective sshd KexAlgorithms ('{1}') does not strictly enforce post-quantum-hybrid KEX ('{2}'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_kex" "$pq_kex"
+  if [[ -n "$expected_kex" && "$eff_kex" != "$expected_kex" ]]; then
+    die_t L10N_ERR_SSH_KEX_POLICY "Effective sshd KexAlgorithms is '{1}' (expected '{2}')." "$eff_kex" "$expected_kex"
+  fi
+
+  local -a daemon_endpoints=()
+  mapfile -t daemon_endpoints < <(sshd_listen_endpoints "$SSH_PORT" <<< "$sshd_eff")
+  if [[ "$manage_socket" != true && ${#daemon_endpoints[@]} == 0 ]]; then
+    die_t L10N_ERR_SSH_LISTEN_PORT "Could not verify port {1} on every SSH ListenAddress. Check port-qualified ListenAddress directives." "$SSH_PORT"
+  fi
+  if [[ "$manage_socket" == true ]]; then
+    # Use the native unit when it already implements the requested listeners.
+    local layout
+    for layout in native managed; do
+      systemctl daemon-reload
+      plan_ssh_socket_port "" "$backup/socket-effective" socket_endpoints ||
+        die_t L10N_ERR_SSH_SOCKET_LISTEN "Could not resolve SSH socket listener addresses for port {1}." "$SSH_PORT"
+      if cmp -s <(sort "$backup/socket-effective") <(sort "$backup/socket-candidate"); then
+        break
       fi
+      [[ "$layout" == native ]] ||
+        die_t L10N_ERR_SSH_SOCKET_LISTEN "Could not resolve SSH socket listener addresses for port {1}." "$SSH_PORT"
+      mkdir -p -- "${socket_cfg%/*}"
+      install -m 0644 -- "$backup/socket-candidate" "$socket_cfg"
     done
-  elif [[ "$SSH_PQ_KEX" == "prepend" && -n "$pq_kex" ]]; then
-    if [[ ( -n "$base_kex" && "$eff_kex" != "$merged_kex" ) || ( -z "$base_kex" && "$eff_kex" != "$pq_kex" && "$eff_kex" != "${pq_kex},"* ) ]]; then
-      _restore_ssh_configs
-      die_t L10N_ERR_SSH_EFF_KEX "Effective sshd KexAlgorithms ('{1}') does not offer post-quantum KEX ('{2}') first. Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_kex" "$pq_kex"
-    fi
   fi
-
-  rm -rf "$ssh_bak_dir"
-  unset -f _restore_ssh_configs
-
-  # Support socket-activated ssh on newer Ubuntu releases when changing SSH_PORT
-  if systemctl is-enabled --quiet ssh.socket 2>/dev/null; then
-    mkdir -p /etc/systemd/system/ssh.socket.d
-    cat <<EOF > /etc/systemd/system/ssh.socket.d/override.conf
-[Socket]
-ListenStream=
-ListenStream=${SSH_PORT}
-EOF
-    systemctl daemon-reload
-  fi
-
-  local ssh_unit=""
-  for candidate in ssh.service sshd.service; do
-    if systemctl list-unit-files "$candidate" --no-legend 2>/dev/null | awk '{print $1}' | grep -Fx "$candidate" >/dev/null; then
-      ssh_unit="$candidate"
-      break
-    fi
-  done
-
-  if [[ -n "$ssh_unit" ]]; then
-    systemctl reload-or-restart "$ssh_unit"
-    if [[ "$ssh_unit" == "ssh.service" ]] && systemctl is-active --quiet ssh.socket 2>/dev/null; then
-      systemctl restart ssh.socket
-    fi
+  activation_started=true
+  if [[ "$socket_active" == true ]]; then
+    # A running sshd holds a copy of the listening fd. Restart both units in
+    # one systemd transaction so the old fd is released before the socket binds.
+    systemctl restart "${previous_units[@]}"
   else
-    die_t L10N_ERR_SSH_NO_UNIT "Could not identify ssh/sshd systemd service to reload."
+    # Debian/Ubuntu's notify service reports startup (including bind failures).
+    # Its ExecReload only sends SIGHUP and can succeed before a failed bind.
+    systemctl restart "$ssh_unit"
   fi
+
+  local owner_pid family_flag
+  if [[ "$manage_socket" == true ]] && systemctl is-active --quiet ssh.socket; then
+    verify_ssh_listener_ownership "$SSH_PORT" 1 "${socket_endpoints[@]}" ||
+      die_t L10N_ERR_SSH_LISTENER_OWNER "Could not verify the SSH listener on port {1} at every configured address." "$SSH_PORT"
+  else
+    owner_pid="$(systemctl show --property=MainPID --value "$ssh_unit")"
+    family_flag="$(sshd_listener_family_flag "$owner_pid")"
+    if [[ -n "$family_flag" ]]; then
+      sshd_eff="$(sshd -T "$family_flag")"
+      mapfile -t daemon_endpoints < <(sshd_listen_endpoints "$SSH_PORT" <<< "$sshd_eff")
+    fi
+    verify_ssh_listener_ownership "$SSH_PORT" "$owner_pid" "${daemon_endpoints[@]}" ||
+      die_t L10N_ERR_SSH_LISTENER_OWNER "Could not verify the SSH listener on port {1} at every configured address." "$SSH_PORT"
+  fi
+
+  trap - EXIT HUP INT TERM
+  rm -rf -- "$backup"
   local pw_auth_state="yes"
   [[ "$DISABLE_PASSWORD_AUTH" == "true" ]] && pw_auth_state="no"
   ok_t L10N_OK_SSH_HARDENED "SSH hardened (Port={1}, PermitRootLogin={2}, PasswordAuth={3})." "$SSH_PORT" "$PERMIT_ROOT_LOGIN" "$pw_auth_state"
-  if [[ "$SSH_PQ_KEX" == "strict" ]]; then
+  if [[ "$SSH_PQ_KEX" == "disable_unsafe" ]]; then
+    info_t L10N_INFO_SSH_KEX_EXCLUSIONS "Allowed SSH key exchange algorithms after applying exclusions ({1})." "$eff_kex"
+    warn_t L10N_WARN_SSH_KEX_EXCLUSIONS_CLIENTS "Clients that support only excluded key exchange algorithms will be rejected. Test a new SSH session before closing this one."
+  elif [[ "$SSH_PQ_KEX" == "strict" ]]; then
     info_t L10N_INFO_SSH_PQC_STRICT "Required strict post-quantum-hybrid SSH KEX algorithms only (classical KEX disabled): {1}" "$pq_kex"
     warn_t L10N_WARN_SSH_STRICT_KEX_CLIENTS "Strict PQ KEX rejects clients without sntrup761/mlkem768 (e.g. unpatched Windows OpenSSH < 8.5, Paramiko < 5.1, or legacy consoles). Test a new SSH session before closing this one."
   elif [[ "$SSH_PQ_KEX" == "prepend" ]]; then
@@ -2212,7 +2452,7 @@ EOF
     info_t L10N_INFO_SSH_PQC_OFF "Left existing OpenSSH KexAlgorithms configuration untouched (SSH_PQ_KEX=off)."
   fi
   audit_host_ssh_keys_advisory
-}
+)
 
 install_packages() {
   step_t L10N_STEP_PACKAGES "Packages & System Upgrade"
@@ -2228,7 +2468,7 @@ install_packages() {
     ok_t L10N_OK_PKG_UPGRADED "System packages upgraded."
   fi
 
-  local pkgs=(sudo)
+  local pkgs=(sudo iproute2)
   case "$FIREWALL_MODE" in
     ufw) pkgs+=(ufw) ;;
     nftables-setup) pkgs+=(nftables) ;;
@@ -2484,10 +2724,23 @@ apply_and_verify_sysctl() {
   fi
   rm -f "$tmp_cfg"
 
-  if ! sysctl_out="$(sysctl -e --system 2>&1)"; then
-    warn_t L10N_WARN_SYSCTL_SYSTEM_FAILED "sysctl -e --system reported errors:"
-    [[ -n "$sysctl_out" ]] && printf '%s\n' "$sysctl_out" >&2
-    had_err=1
+  # Check persistent precedence for this drop-in's keys only. Replaying unrelated
+  # files (for example during swap setup) would reset live, service-owned settings.
+  local pair key reload_keys="" apply_reserved=false
+  for pair in "$@"; do
+    key="${pair%%=*}"
+    if [[ "$key" == net.ipv4.ip_local_reserved_ports ]]; then
+      apply_reserved=true
+    else
+      reload_keys+="${reload_keys:+|}${key//./[.\/]}"
+    fi
+  done
+  if [[ -n "$reload_keys" ]]; then
+    if ! sysctl_out="$(sysctl -e --pattern "^-?(${reload_keys})([[:space:]=]|$)" --system 2>&1)"; then
+      warn_t L10N_WARN_SYSCTL_SYSTEM_FAILED "sysctl -e --system reported errors:"
+      [[ -n "$sysctl_out" ]] && printf '%s\n' "$sysctl_out" >&2
+      had_err=1
+    fi
   fi
 
   local opt_line opt_key opt_val
@@ -2496,6 +2749,7 @@ apply_and_verify_sysctl() {
     [[ "$opt_line" =~ ^[[:space:]]*-([a-zA-Z0-9_.-]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
     opt_key="${BASH_REMATCH[1]}"
     opt_val="${BASH_REMATCH[2]}"
+    [[ "$opt_key" != net.ipv4.ip_local_reserved_ports || "$apply_reserved" == true ]] || continue
     opt_val="${opt_val%"${opt_val##*[![:space:]]}"}"
     if [[ -w "/proc/sys/${opt_key//.//}" ]]; then
       if ! sysctl_out="$(sysctl -w "${opt_key}=${opt_val}" 2>&1)"; then
@@ -2506,7 +2760,7 @@ apply_and_verify_sysctl() {
     fi
   done < "$cfg"
 
-  local pair key expected actual
+  local expected actual
   for pair in "$@"; do
     key="${pair%%=*}"
     expected="${pair#*=}"
@@ -2526,15 +2780,63 @@ apply_and_verify_sysctl() {
   return "$had_err"
 }
 
-configure_network_tuning() {
-  [[ "$ENABLE_BBR" == "true" || "$ENABLE_TCP_BUFFER_TUNING" == "true" ]] || return 0
+configure_network_tuning() (
+  local cfg="/etc/sysctl.d/99-zzz-network-tuning.conf"
+  local release_only=false
+  [[ "$ENABLE_BBR" != true && "$ENABLE_TCP_BUFFER_TUNING" != true ]] && release_only=true
+  local lock_fd
+  exec {lock_fd}< "${cfg%/*}"
+  flock -x "$lock_fd"
+  local marker="# Reserved ports added by vps-setup.sh: "
+  local legacy_marker="# Inherited reserved ports: "
+  local previous_lines="" previous_owned="" legacy_ports=""
+  if [[ -f "$cfg" ]]; then
+    previous_lines="$(sed -n '/^# Reserved ports added by vps-setup\.sh: /p; /^# Inherited reserved ports: /p; /^# Preserve reservations from the older untracked drop-in\.$/p; /^-net\.ipv4\.ip_local_reserved_ports = /p' "$cfg")"
+    previous_owned="$(sed -n 's/^# Reserved ports added by vps-setup\.sh: //p' <<< "$previous_lines")"
+    if [[ "$previous_lines" == *"$legacy_marker"* ]]; then
+      legacy_ports="$(sed -n 's/^# Inherited reserved ports: //p' <<< "$previous_lines")"
+    elif [[ "$previous_lines" != *"$marker"* || "$previous_lines" == *"# Preserve reservations from the older untracked drop-in."* ]]; then
+      legacy_ports="$(sed -n 's/^-net\.ipv4\.ip_local_reserved_ports = //p' <<< "$previous_lines")"
+    fi
+  fi
+  [[ "$release_only" == false || "$previous_lines" == *"$marker"* ]] || return 0
   step_t L10N_STEP_NET_TUNING "Network Tuning (BBR, Buffers & Connection Sysctls)"
 
-  local cfg="/etc/sysctl.d/99-zzz-network-tuning.conf"
-  rm -f /etc/sysctl.d/99-bbr.conf
+  local live_ports="" reserved_ports="" added_ports="" pending_ports="" has_listeners=0
+  local reservation_lines="$previous_lines" update_reservations=false ssh_listener="" extra_listeners=""
+  if [[ "$ENABLE_TCP_BUFFER_TUNING" == "true" ]]; then
+    ssh_listener="$SSH_PORT"
+    extra_listeners="$EXTRA_PORTS"
+  fi
+  if live_ports="$(sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null)"; then
+    local plan
+    plan="$(plan_reserved_ports "$live_ports" "$previous_owned" "$ssh_listener" "$extra_listeners" "$legacy_ports")"
+    IFS='|' read -r reserved_ports added_ports pending_ports has_listeners legacy_ports <<< "$plan"
+    reservation_lines=""
+    if [[ "$has_listeners" == 1 || -n "$previous_owned" || -n "$legacy_ports" ]]; then
+      # Keep old and new ownership until the kernel confirms the write, so a failed run can retry.
+      printf -v reservation_lines '%s%s\n-net.ipv4.ip_local_reserved_ports = %s' "$marker" "$pending_ports" "$reserved_ports"
+      update_reservations=true
+    fi
+    if [[ -n "$legacy_ports" ]]; then
+      reservation_lines+=$'\n'"${legacy_marker}${legacy_ports}"
+    fi
+  fi
+
+  if [[ "$release_only" == false ]]; then
+    rm -f /etc/sysctl.d/99-bbr.conf
+  fi
   local -a expected_sysctl=()
+  local next_cfg
+  next_cfg="$(mktemp "${cfg}.XXXXXX")"
+  trap 'rm -f -- "$next_cfg"' EXIT
   {
-    echo "# Managed by vps-setup.sh (99-zzz-* ensures precedence over provider sysctl files)"
+    if [[ "$release_only" == true ]]; then
+      # With tuning skipped, change only the tracked reservations.
+      sed '/^# Reserved ports added by vps-setup\.sh: /d; /^# Inherited reserved ports: /d; /^# Preserve reservations from the older untracked drop-in\.$/d; /^-net\.ipv4\.ip_local_reserved_ports = /d' "$cfg"
+    else
+      echo "# Managed by vps-setup.sh (99-zzz-* ensures precedence over provider sysctl files)"
+    fi
     if [[ "$ENABLE_BBR" == "true" ]]; then
       modprobe tcp_bbr 2>/dev/null || true
       if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
@@ -2550,12 +2852,7 @@ configure_network_tuning() {
       local mem_mib tier rmem_max wmem_max buf_def tcp_rmem tcp_wmem conntrack_max somaxconn syn_backlog netdev_backlog
       mem_mib="$(detect_mem_total_mib)"
       IFS=$'\t' read -r tier rmem_max wmem_max buf_def tcp_rmem tcp_wmem conntrack_max somaxconn syn_backlog netdev_backlog <<< "$(get_tcp_buffer_tier_values "$mem_mib")"
-      local cur_reserved="" reserved_ports=""
-      if [[ -r /proc/sys/net/ipv4/ip_local_reserved_ports ]]; then
-        cur_reserved="$(sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null || true)"
-      fi
-      reserved_ports="$(resolve_ip_local_reserved_ports "$cur_reserved" "$SSH_PORT" "$EXTRA_PORTS")"
-      info_t L10N_INFO_TCP_TIER "Detected {1} MiB RAM -> applying '{2}' network tier (rmem_max={3}, wmem_max={4}, somaxconn={5}, syn_backlog={6})." "$mem_mib" "$tier" "$rmem_max" "$wmem_max" "$somaxconn" "$syn_backlog"
+      info_t L10N_INFO_TCP_TIER "Detected {1} MiB RAM -> applying '{2}' network tier (rmem_max={3}, wmem_max={4}, somaxconn={5}, syn_backlog={6})." "$mem_mib" "$tier" "$rmem_max" "$wmem_max" "$somaxconn" "$syn_backlog" >&2
       echo "net.core.rmem_default = ${buf_def}"
       echo "net.core.wmem_default = ${buf_def}"
       echo "net.core.rmem_max = ${rmem_max}"
@@ -2564,9 +2861,6 @@ configure_network_tuning() {
       echo "net.ipv4.tcp_wmem = ${tcp_wmem}"
       echo "net.ipv4.tcp_mtu_probing = 1"
       echo "net.ipv4.ip_local_port_range = 10240 65535"
-      if [[ -n "$reserved_ports" ]]; then
-        echo "-net.ipv4.ip_local_reserved_ports = ${reserved_ports}"
-      fi
       echo "net.ipv4.tcp_tw_reuse = 1"
       echo "net.ipv4.tcp_syncookies = 1"
       echo "net.core.somaxconn = ${somaxconn}"
@@ -2589,9 +2883,6 @@ configure_network_tuning() {
         "net.core.somaxconn=${somaxconn}"
         "net.ipv4.tcp_max_syn_backlog=${syn_backlog}"
       )
-      if [[ -n "$reserved_ports" && -w /proc/sys/net/ipv4/ip_local_reserved_ports ]]; then
-        expected_sysctl+=("net.ipv4.ip_local_reserved_ports=${reserved_ports}")
-      fi
       if [[ -w /proc/sys/net/core/netdev_max_backlog ]]; then
         expected_sysctl+=("net.core.netdev_max_backlog=${netdev_backlog}")
       fi
@@ -2599,14 +2890,27 @@ configure_network_tuning() {
         expected_sysctl+=("net.netfilter.nf_conntrack_max=${conntrack_max}")
       fi
     fi
-  } > "$cfg"
+    if [[ -n "$reservation_lines" ]]; then
+      printf '%s\n' "$reservation_lines"
+    fi
+  } > "$next_cfg"
+  chmod 644 "$next_cfg"
+  mv -f "$next_cfg" "$cfg"
 
-  if (( ${#expected_sysctl[@]} == 0 )); then
+  if [[ "$update_reservations" == true && -w /proc/sys/net/ipv4/ip_local_reserved_ports ]]; then
+    expected_sysctl+=("net.ipv4.ip_local_reserved_ports=${reserved_ports}")
+  fi
+  if (( ${#expected_sysctl[@]} == 0 )) && [[ "$update_reservations" != true ]]; then
     info_t L10N_INFO_NET_NONE "No applicable network tuning keys written to {1}." "$cfg"
     return 0
   fi
 
-  if apply_and_verify_sysctl "$cfg" "${expected_sysctl[@]}"; then
+  if [[ "$release_only" == true ]]; then
+    if [[ "$update_reservations" == true && -w /proc/sys/net/ipv4/ip_local_reserved_ports ]]; then
+      sysctl -q -w "net.ipv4.ip_local_reserved_ports=${reserved_ports}" ||
+        warn_t L10N_WARN_SYSCTL_W_FAILED "sysctl -w {1}={2} failed:" net.ipv4.ip_local_reserved_ports "$reserved_ports"
+    fi
+  elif apply_and_verify_sysctl "$cfg" "${expected_sysctl[@]}"; then
     local eff_cc eff_qdisc
     eff_cc="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo n/a)"
     eff_qdisc="$(sysctl -n net.core.default_qdisc 2>/dev/null || echo n/a)"
@@ -2614,7 +2918,21 @@ configure_network_tuning() {
   else
     warn_t L10N_WARN_NET_PARTIAL "Network tuning in {1} was rejected or only partially applied (see warnings above)." "$cfg"
   fi
-}
+  if [[ "$update_reservations" == true ]] &&
+     live_ports="$(sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null)" && [[ "$live_ports" == "$reserved_ports" ]]; then
+    if [[ "$has_listeners" == 0 ]]; then
+      if [[ -n "$legacy_ports" ]]; then
+        # The inherited assignment must keep the full verified set, including administrator reservations.
+        sed -i '/^# Reserved ports added by vps-setup\.sh: /d' "$cfg"
+      else
+        # No listener reservations remain; leave persistence to the original administrator settings.
+        sed -i '/^# Reserved ports added by vps-setup\.sh: /d; /^-net\.ipv4\.ip_local_reserved_ports = /d' "$cfg"
+      fi
+    elif [[ "$added_ports" != "$pending_ports" ]]; then
+      sed -i "s|^# Reserved ports added by vps-setup\.sh: .*|${marker}${added_ports}|" "$cfg"
+    fi
+  fi
+)
 
 configure_nofile_limits() {
   local cfg="/etc/security/limits.d/99-vps-nofile.conf"
