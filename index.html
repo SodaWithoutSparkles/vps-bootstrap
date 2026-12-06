@@ -811,12 +811,12 @@
         <article class="card">
           <span class="card-tag">SSH &amp; Users</span>
           <h3 data-i18n="f1_title">Lockout-Safe SSH Hardening</h3>
-          <p data-i18n="f1_desc">Auto-detects <code>debian</code>/<code>ubuntu</code> admin user and optional <code>deploy</code> user. Validates keys via <code>ssh-keygen</code> before disabling passwords, audits weak/interim keys (<code>ed25519</code>, <code>ecdsa &lt; 384</code>, <code>rsa &lt; 4096</code>), and filters OpenSSH's default key exchange algorithms with <code>--pq-kex disable_unsafe</code>. Preserves the order of administrator and provider settings, updates <code>ssh.socket</code>, and checks <code>sshd -T</code>.</p>
+          <p data-i18n="f1_desc">Auto-detects <code>debian</code>/<code>ubuntu</code> admin user and optional <code>deploy</code> user. Ensures <code>openssh-server</code>, validates keys via <code>ssh-keygen</code> before disabling passwords, audits keys below the NSA <code>PP-26-4956</code> interim floor (<code>ed25519</code>, <code>ecdsa &lt; 384</code>, <code>rsa &lt; 3072</code>), and filters OpenSSH's default key exchange algorithms with <code>--pq-kex disable_unsafe</code>. Preserves the order of administrator and provider settings, updates <code>ssh.socket</code>, and checks <code>sshd -T</code>.</p>
         </article>
         <article class="card">
           <span class="card-tag">Firewall &amp; IPS</span>
           <h3 data-i18n="f2_title">UFW, nftables &amp; Fail2ban</h3>
-          <p data-i18n="f2_desc">Choose <code>ufw</code>, a dual-stack <code>/etc/nftables.conf</code> ruleset (<code>nftables-setup</code>), <code>nftables-keep</code>, or <code>none</code>. Fail2ban uses <code>backend = systemd</code> and switches to <code>nftables[type=multiport]</code> automatically in nftables modes.</p>
+          <p data-i18n="f2_desc">Choose <code>ufw</code>, a dual-stack <code>/etc/nftables.conf</code> ruleset (<code>nftables-setup</code>, which runs <code>flush ruleset</code>), <code>nftables-keep</code>, or <code>none</code>. Fail2ban installs <code>python3-systemd</code> with <code>backend = systemd</code> in <code>jail.d/99-vps-setup.conf</code> and switches to <code>nftables[type=multiport]</code> automatically in nftables modes.</p>
         </article>
         <article class="card">
           <span class="card-tag">Maintenance</span>
@@ -1181,9 +1181,9 @@
           sec_features_title: "Built for Real Cloud & KVM VPS Environments",
           sec_features_sub: "Guards against cloud-init drop-in shadowing, provider sysctl overrides, container constraints, and lockout.",
           f1_title: "Lockout-Safe SSH Hardening",
-          f1_desc: "Auto-detects <code>debian</code>/<code>ubuntu</code> admin user and optional <code>deploy</code> user. Validates keys via <code>ssh-keygen</code> before disabling passwords, audits weak/interim keys (<code>ed25519</code>, <code>ecdsa &lt; 384</code>, <code>rsa &lt; 4096</code>), and filters OpenSSH's default key exchange algorithms with <code>--pq-kex disable_unsafe</code>. Preserves the order of administrator and provider settings, updates <code>ssh.socket</code>, and checks <code>sshd -T</code>.",
+          f1_desc: "Auto-detects <code>debian</code>/<code>ubuntu</code> admin user and optional <code>deploy</code> user. Ensures <code>openssh-server</code>, validates keys via <code>ssh-keygen</code> before disabling passwords, audits keys below the NSA <code>PP-26-4956</code> interim floor (<code>ed25519</code>, <code>ecdsa &lt; 384</code>, <code>rsa &lt; 3072</code>), and filters OpenSSH's default key exchange algorithms with <code>--pq-kex disable_unsafe</code>. Preserves the order of administrator and provider settings, updates <code>ssh.socket</code>, and checks <code>sshd -T</code>.",
           f2_title: "UFW, nftables & Fail2ban",
-          f2_desc: "Choose <code>ufw</code>, a dual-stack <code>/etc/nftables.conf</code> ruleset (<code>nftables-setup</code>), <code>nftables-keep</code>, or <code>none</code>. Fail2ban uses <code>backend = systemd</code> and switches to <code>nftables[type=multiport]</code> automatically in nftables modes.",
+          f2_desc: "Choose <code>ufw</code>, a dual-stack <code>/etc/nftables.conf</code> ruleset (<code>nftables-setup</code>, which runs <code>flush ruleset</code>), <code>nftables-keep</code>, or <code>none</code>. Fail2ban installs <code>python3-systemd</code> with <code>backend = systemd</code> in <code>jail.d/99-vps-setup.conf</code> and switches to <code>nftables[type=multiport]</code> automatically in nftables modes.",
           f3_title: "Timezone-Converted Upgrades",
           f3_desc: "Configures <code>unattended-upgrades</code> (<code>origin=*</code>, unused kernel cleanup, auto-reboot) and converts your reference window (default <code>04:00</code>–<code>05:30 Asia/Singapore</code>) into server local time with pre-run DST adjustment.",
           f4_title: "BBR & RAM-Tiered TCP",
@@ -1303,9 +1303,9 @@
           sec_features_title: "专为云主机与 KVM VPS 实战场景打磨",
           sec_features_sub: "主动处理 cloud-init 配置覆盖、云厂商默认 sysctl、容器权限限制与防锁死校验。",
           f1_title: "防锁死的 SSH 安全加固",
-          f1_desc: "自动识别 <code>debian</code>/<code>ubuntu</code> 管理员与可选 <code>deploy</code> 用户。禁用密码前用 <code>ssh-keygen</code> 校验公钥，对弱密钥/过渡曲线（<code>ed25519</code>、<code>ecdsa &lt; 384</code>、<code>rsa &lt; 4096</code>）输出安全提示，并通过 <code>--pq-kex disable_unsafe</code> 筛除 OpenSSH 默认密钥交换算法中的指定算法。保留管理员和服务商配置的原有顺序，更新 <code>ssh.socket</code>，并用 <code>sshd -T</code> 复核。",
+          f1_desc: "自动识别 <code>debian</code>/<code>ubuntu</code> 管理员与可选 <code>deploy</code> 用户，确保已安装 <code>openssh-server</code>。禁用密码前用 <code>ssh-keygen</code> 校验公钥，对低于 NSA <code>PP-26-4956</code> 过渡基线的密钥（<code>ed25519</code>、<code>ecdsa &lt; 384</code>、<code>rsa &lt; 3072</code>）输出安全提示，并通过 <code>--pq-kex disable_unsafe</code> 筛除 OpenSSH 默认密钥交换算法中的不安全算法。保留管理员和服务商配置的原有顺序，更新 <code>ssh.socket</code>，并用 <code>sshd -T</code> 复核。",
           f2_title: "UFW、nftables 与 Fail2ban",
-          f2_desc: "可选 <code>ufw</code>、双栈 <code>/etc/nftables.conf</code>（<code>nftables-setup</code>）、<code>nftables-keep</code> 或 <code>none</code>。Fail2ban 默认启用 <code>backend = systemd</code>，并在 nftables 模式下自动切换 <code>nftables[type=multiport]</code>。",
+          f2_desc: "可选 <code>ufw</code>、双栈 <code>/etc/nftables.conf</code>（<code>nftables-setup</code>，会执行 <code>flush ruleset</code>）、<code>nftables-keep</code> 或 <code>none</code>。Fail2ban 安装 <code>python3-systemd</code> 并启用 <code>backend = systemd</code>，写入 <code>jail.d/99-vps-setup.conf</code>，在 nftables 模式下自动切换 <code>nftables[type=multiport]</code>。",
           f3_title: "跨时区自动更新窗口",
           f3_desc: "配置 <code>unattended-upgrades</code>（<code>origin=*</code>、清理旧内核、自动重启），并可将参考窗口（默认 <code>04:00</code>–<code>05:30 Asia/Singapore</code>）自动换算为服务器本地时区，运行前自动同步夏令时。",
           f4_title: "BBR 与内存分级 TCP",

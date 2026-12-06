@@ -231,6 +231,37 @@ validate_nofile_limit() {
   [[ "$1" =~ ^[1-9][0-9]{3,7}$ ]] && (( 10#$1 >= 1024 && 10#$1 <= 10485760 ))
 }
 
+validate_journal_size() {
+  local val="$1"
+  [[ -n "$val" && "$val" != *$'\n'* ]] || return 1
+  [[ "$val" =~ ^[1-9][0-9]*([.][0-9]+)?([KMGTkmgt][Bb]?|[Bb])?$ ]]
+}
+
+has_systemd_pid1() {
+  [[ -d /run/systemd/system ]]
+}
+
+user_has_usable_password() {
+  local user="$1"
+  id "$user" >/dev/null 2>&1 || return 1
+  [[ "$(passwd -S "$user" 2>/dev/null | awk '{print $2}')" == "P" ]]
+}
+
+zram_algo_supported() {
+  local algo="$1" comp_file="/sys/block/zram0/comp_algorithm"
+  [[ -r "$comp_file" ]] || return 0
+  local algos=""
+  algos="$(tr -d '[]' < "$comp_file" 2>/dev/null || true)"
+  [[ -n "$algos" ]] || return 0
+  [[ " $algos " == *" $algo "* ]]
+}
+
+file_has_managed_marker() {
+  local file="$1"
+  [[ -f "$file" ]] || return 1
+  grep -Fq -e '# Managed by vps-setup.sh' -e '// Managed by vps-setup.sh' "$file"
+}
+
 resolve_tz_alias() {
   local tz="$1"
   case "${tz^^}" in
@@ -273,13 +304,40 @@ shift_hhmm() {
 }
 
 http_get() {
-  local url="$1"
+  local url="$1" require_https="${2:-false}"
+  if [[ "$require_https" == "true" ]]; then
+    [[ "$url" =~ ^https://[^[:space:]]+$ ]] || return 1
+  fi
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --max-time 6 "$url" 2>/dev/null
+    if [[ "$require_https" == "true" ]]; then
+      curl -fsSL --proto =https --proto-redir =https --max-time 6 "$url" 2>/dev/null
+    else
+      curl -fsSL --max-time 6 "$url" 2>/dev/null
+    fi
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO- -T 6 "$url" 2>/dev/null
+    if [[ "$require_https" == "true" ]]; then
+      wget -qO- -T 6 --https-only "$url" 2>/dev/null
+    else
+      wget -qO- -T 6 "$url" 2>/dev/null
+    fi
   elif command -v python3 >/dev/null 2>&1; then
-    python3 -c 'import sys,urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=6).read().decode())' "$url" 2>/dev/null
+    if [[ "$require_https" == "true" ]]; then
+      python3 -c '
+import sys, urllib.request
+class HttpsOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith("https://"):
+            raise ValueError("HTTP redirect disallowed")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+opener = urllib.request.build_opener(HttpsOnly())
+with opener.open(sys.argv[1], timeout=6) as r:
+    if not r.geturl().lower().startswith("https://"):
+        raise ValueError("HTTP disallowed")
+    print(r.read().decode())
+' "$url" 2>/dev/null
+    else
+      python3 -c 'import sys,urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=6).read().decode())' "$url" 2>/dev/null
+    fi
   else
     return 1
   fi
@@ -651,9 +709,9 @@ classify_ssh_key_strength() {
           fi
           ;;
         RSA)
-          if (( bits < 4096 )); then
-            reason_key="L10N_WARN_KEY_RSA_LT4096"
-            reason_tpl="RSA < 4096 bits ({1}-bit)"
+          if (( bits < 3072 )); then
+            reason_key="L10N_WARN_KEY_RSA_LT3072"
+            reason_tpl="RSA < 3072 bits ({1}-bit)"
           fi
           ;;
         DSA)
@@ -719,7 +777,7 @@ audit_ssh_keys_advisory() {
 
   (( ${#findings[@]} > 0 )) || return 0
 
-  warn_t L10N_WARN_SSH_WEAK_KEYS_DETECTED "Weak SSH keys detected! Consider switching to RSA-4096, ECDSA-384, or ECDSA-521."
+  warn_t L10N_WARN_SSH_WEAK_KEYS_DETECTED "SSH keys below NSA PP-26-4956 interim baseline detected! Consider switching to RSA >= 3072 (e.g. RSA-4096), ECDSA-384, or ECDSA-521."
   local f=""
   for f in "${findings[@]}"; do
     printf '%s\n' "$f" >&2
@@ -789,7 +847,7 @@ prompt_bool() {
   local hint="y/N"
   [[ "$default_bool" == "true" ]] && hint="Y/n"
   while true; do
-    local input=""
+    local input="" parsed=""
     read -r -p "$prompt_text [$hint]: " input
     input="${input:-$default_bool}"
     if parsed=$(normalize_bool "$input"); then
@@ -1161,17 +1219,20 @@ fetch_pack_payload() {
   elif [[ "${_fp_base%/}" == "${_fp_def%/}" && -n "$_fp_local" && -r "$_fp_local" ]]; then
     _fp_src="$_fp_local"
     _fp_payload="$(<"$_fp_src")"
-  elif [[ "$_fp_base" =~ ^https?://[^[:space:]]+$ ]]; then
+  elif [[ "$_fp_base" =~ ^http:// ]]; then
+    printf -v "$_fp_src_var" '%s' "$_fp_base"
+    return 4
+  elif [[ "$_fp_base" =~ ^https://[^[:space:]]+$ ]]; then
     _fp_src="${_fp_base%/}/${_fp_filename}"
     local _fp_primary_valid_fail=0
-    _fp_payload="$(http_get "$_fp_src")" || _fp_payload=""
+    _fp_payload="$(http_get "$_fp_src" "true")" || _fp_payload=""
     if [[ -n "$_fp_payload" ]] && ! _fp_err="$("$_fp_validator" "$_fp_src" <<< "$_fp_payload" 2>&1 >/dev/null)"; then
       _fp_primary_valid_fail=1
     fi
     if [[ -z "$_fp_payload" ]] || (( _fp_primary_valid_fail )); then
       if [[ "${_fp_base%/}" == "${_fp_def%/}" && -n "$_fp_fb" ]]; then
         local _fp_fb_src="${_fp_fb%/}/${_fp_filename}" _fp_fb_payload="" _fp_fb_err=""
-        _fp_fb_payload="$(http_get "$_fp_fb_src")" || _fp_fb_payload=""
+        _fp_fb_payload="$(http_get "$_fp_fb_src" "true")" || _fp_fb_payload=""
         if [[ -n "$_fp_fb_payload" ]] && _fp_fb_err="$("$_fp_validator" "$_fp_fb_src" <<< "$_fp_fb_payload" 2>&1 >/dev/null)"; then
           warn "Could not load '${_fp_src}'; using fallback '${_fp_fb_src}'."
           _fp_src="$_fp_fb_src"
@@ -1249,6 +1310,10 @@ load_language_pack() {
       warn "Failed to parse language pack '$src_label' (${err_msg:-invalid format}); falling back to English."
       return 0
       ;;
+    4)
+      warn "Plain HTTP is not allowed for LANG_BASE_URL '$LANG_BASE_URL' (HTTPS required); falling back to English."
+      return 0
+      ;;
     *)
       warn "Could not load language pack '$src_label'${err_msg:+ ($err_msg)}; falling back to English."
       return 0
@@ -1263,9 +1328,11 @@ load_preset() {
   local requested="$1"
   local payload="" src_label="" err_msg="" rc=0
 
-  if [[ "$requested" =~ ^https?://[^[:space:]]+$ ]]; then
+  if [[ "$requested" =~ ^http:// ]]; then
+    die_t L10N_ERR_PRESET_HTTP "Plain HTTP is not allowed for presets ('{1}'); use an HTTPS URL." "$requested"
+  elif [[ "$requested" =~ ^https://[^[:space:]]+$ ]]; then
     src_label="$requested"
-    if ! payload="$(http_get "$src_label")" || [[ -z "$payload" ]]; then
+    if ! payload="$(http_get "$src_label" "true")" || [[ -z "$payload" ]]; then
       die_t L10N_ERR_PRESET_NOT_FOUND "Could not load preset '{1}' from '{2}'." "$requested" "$src_label"
     fi
     if ! err_msg="$(validate_preset_stream "$src_label" <<< "$payload" 2>&1 >/dev/null)"; then
@@ -1286,6 +1353,7 @@ load_preset() {
       0) ;;
       2) die_t L10N_ERR_PRESET_URL "Invalid PRESET_BASE_URL: {1}" "$PRESET_BASE_URL" ;;
       3) die_t L10N_ERR_PRESET_PARSE "Invalid preset '{1}': {2}" "$src_label" "$err_msg" ;;
+      4) die_t L10N_ERR_PRESET_HTTP "Plain HTTP is not allowed for PRESET_BASE_URL ('{1}'); use an HTTPS URL." "$PRESET_BASE_URL" ;;
       *) die_t L10N_ERR_PRESET_NOT_FOUND "Could not load preset '{1}' from '{2}'." "$requested" "$src_label" ;;
     esac
   fi
@@ -1360,8 +1428,8 @@ usage() {
   usage_opt "    --pq-kex MODE"             L10N_USAGE_OPT_PQ_KEX          "SSH key exchange mode (disable_unsafe | prepend | strict | off, default disable_unsafe)"
   echo ""
   echo_t L10N_USAGE_SEC_FIREWALL "  Firewall & Fail2ban:"
-  usage_opt "    --firewall MODE"           L10N_USAGE_OPT_FIREWALL        "ufw | nftables-setup | nftables-keep | none (default: ufw)"
-  usage_opt "    --ports LIST"              L10N_USAGE_OPT_PORTS           "Extra ports to allow, e.g. \"80/tcp,443/tcp\""
+  usage_opt "    --firewall MODE"           L10N_USAGE_OPT_FIREWALL        "ufw | nftables-setup (flushes existing rules) | nftables-keep | none (default: ufw)"
+  usage_opt "    --ports LIST"              L10N_USAGE_OPT_PORTS           "Extra ports to allow, e.g. \"80/tcp,443/tcp\" (bare port opens TCP+UDP)"
   usage_opt "    --no-fail2ban"             L10N_USAGE_OPT_NO_FAIL2BAN     "Do not install/configure fail2ban"
   echo ""
   echo_t L10N_USAGE_SEC_UPDATES "  Updates & Maintenance:"
@@ -1371,7 +1439,9 @@ usage() {
   usage_opt "    --tools LIST"              L10N_USAGE_OPT_TOOLS           "Space-separated common tools to install"
   usage_opt "    --no-fetch-tool"           L10N_USAGE_OPT_NO_FETCH_TOOL   "Skip installing fastfetch/neofetch"
   usage_opt "    --no-unattended"           L10N_USAGE_OPT_NO_UNATTENDED   "Skip unattended-upgrades configuration"
+  usage_opt "    --no-all-origins"          L10N_USAGE_OPT_NO_ALL_ORIGINS  "Only install security updates in unattended-upgrades (disable origin=*)"
   usage_opt "    --no-auto-reboot"          L10N_USAGE_OPT_NO_AUTO_REBOOT  "Disable automatic reboot after unattended upgrades"
+  usage_opt "    --no-reboot-with-users"    L10N_USAGE_OPT_NO_REBOOT_USERS "Skip automatic reboot when users have active login sessions"
   usage_opt "    --upgrade-tz TZ"           L10N_USAGE_OPT_UPGRADE_TZ      "Reference timezone for upgrade window (default: Asia/Singapore)"
   usage_opt "    --upgrade-start HH:MM"     L10N_USAGE_OPT_UPGRADE_START   "Unattended upgrade start time in upgrade-tz (default: 04:00)"
   usage_opt "    --upgrade-delay MIN"       L10N_USAGE_OPT_UPGRADE_DELAY   "Random delay in minutes (default: 60)"
@@ -1392,14 +1462,15 @@ usage() {
   usage_opt "    --timezone TZ"             L10N_USAGE_OPT_TIMEZONE        "System timezone (default: America/Los_Angeles)"
   usage_opt "    --auto-timezone"           L10N_USAGE_OPT_AUTO_TIMEZONE   "Detect timezone via external IP lookup (api.ipapi.is / ip-api.com)"
   usage_opt "    --no-ntp"                  L10N_USAGE_OPT_NO_NTP          "Skip NTP setup"
-  usage_opt "    --save-config FILE"        L10N_USAGE_OPT_SAVE_CONFIG     "Save resolved non-secret settings to FILE"
+  usage_opt "    --save-config FILE"        L10N_USAGE_OPT_SAVE_CONFIG     "Save resolved non-secret settings to FILE (omits passwords and SSH_PUBLIC_KEY)"
   usage_opt "-h, --help"                    L10N_USAGE_OPT_HELP            "Show this help"
 }
 
 parse_args() {
   # Pre-scan for --lang/--preset/--config so CLI flags override preset/config and messages localize early.
   local cli_lang="" cli_lang_base="" cli_preset_base=""
-  local args=("$@")
+  local -a args=("$@")
+  local i=0
   for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[$i]}" in
       -c|--config)
@@ -1470,6 +1541,10 @@ parse_args() {
     fi
   fi
 
+  require_arg() {
+    (( $2 >= 2 )) || die_t L10N_ERR_ARG_MISSING "Option '{1}' requires a value" "$1"
+  }
+
   while [[ $# -gt 0 ]]; do
     case "$1" in
       -c|--config) shift 2 ;;
@@ -1489,7 +1564,7 @@ parse_args() {
         shift
         ;;
       --dry-run) DRY_RUN="true"; shift ;;
-      --user) ADMIN_USER="$2"; shift 2 ;;
+      --user) require_arg "$1" $#; ADMIN_USER="$2"; shift 2 ;;
       --password|--password=*)
         die_t L10N_ERR_ARG_PASSWORD_DISABLED "--password is disabled because CLI arguments expose credentials in process listings and shell history; use --password-file PATH (or /dev/fd/N), or omit for TTY prompt."
         ;;
@@ -1502,34 +1577,36 @@ parse_args() {
         read_secret_file ADMIN_PASSWORD "${1#*=}"
         shift
         ;;
-      --nopasswd) ADMIN_NOPASSWD="$(normalize_bool "$2")" || die_t L10N_ERR_ARG_INVALID_NOPASSWD "Invalid --nopasswd: {1}" "$2"; shift 2 ;;
-      --deploy-user) CREATE_DEPLOY_USER="true"; DEPLOY_USER="$2"; shift 2 ;;
+      --nopasswd) require_arg "$1" $#; ADMIN_NOPASSWD="$(normalize_bool "$2")" || die_t L10N_ERR_ARG_INVALID_NOPASSWD "Invalid --nopasswd: {1}" "$2"; shift 2 ;;
+      --deploy-user) require_arg "$1" $#; CREATE_DEPLOY_USER="true"; DEPLOY_USER="$2"; shift 2 ;;
       --no-deploy-user) CREATE_DEPLOY_USER="false"; shift ;;
-      --pubkey) SSH_PUBLIC_KEY="$2"; shift 2 ;;
-      --ssh-port) SSH_PORT="$2"; shift 2 ;;
-      --disable-password-auth) DISABLE_PASSWORD_AUTH="$(normalize_bool "$2")" || die_t L10N_ERR_ARG_INVALID_BOOL "Invalid bool: {1}" "$2"; shift 2 ;;
-      --root-login) PERMIT_ROOT_LOGIN="$2"; shift 2 ;;
+      --pubkey) require_arg "$1" $#; SSH_PUBLIC_KEY="$2"; shift 2 ;;
+      --ssh-port) require_arg "$1" $#; SSH_PORT="$2"; shift 2 ;;
+      --disable-password-auth) require_arg "$1" $#; DISABLE_PASSWORD_AUTH="$(normalize_bool "$2")" || die_t L10N_ERR_ARG_INVALID_BOOL "Invalid bool: {1}" "$2"; shift 2 ;;
+      --root-login) require_arg "$1" $#; PERMIT_ROOT_LOGIN="$2"; shift 2 ;;
       --pq-kex)
         [[ $# -ge 2 ]] || die_t L10N_ERR_VAL_SSH_PQ_KEX "Invalid SSH_PQ_KEX '{1}'. Choose disable_unsafe, prepend, strict, or off." ""
         SSH_PQ_KEX="$2"; shift 2
         ;;
       --pq-kex=*) SSH_PQ_KEX="${1#*=}"; shift ;;
-      --firewall) FIREWALL_MODE="$2"; shift 2 ;;
-      --ports) EXTRA_PORTS="$2"; shift 2 ;;
+      --firewall) require_arg "$1" $#; FIREWALL_MODE="$2"; shift 2 ;;
+      --ports) require_arg "$1" $#; EXTRA_PORTS="$2"; shift 2 ;;
       --no-fail2ban) ENABLE_FAIL2BAN="false"; shift ;;
       --no-upgrade) RUN_APT_UPGRADE="false"; shift ;;
       --dist-upgrade) APT_DIST_UPGRADE="true"; shift ;;
       --no-common-tools) INSTALL_COMMON_TOOLS="false"; shift ;;
-      --tools) COMMON_TOOLS="$2"; INSTALL_COMMON_TOOLS="true"; shift 2 ;;
+      --tools) require_arg "$1" $#; COMMON_TOOLS="$2"; INSTALL_COMMON_TOOLS="true"; shift 2 ;;
       --no-fetch-tool) INSTALL_FETCH_TOOL="false"; shift ;;
       --no-unattended) ENABLE_UNATTENDED="false"; shift ;;
+      --no-all-origins) UNATTENDED_ALL_ORIGINS="false"; shift ;;
       --no-auto-reboot) UNATTENDED_AUTO_REBOOT="false"; shift ;;
-      --upgrade-tz) UPGRADE_WINDOW_TZ="$2"; shift 2 ;;
-      --upgrade-start) UPGRADE_START_HHMM="$2"; shift 2 ;;
-      --upgrade-delay) UPGRADE_RANDOM_MIN="$2"; shift 2 ;;
-      --reboot-time) REBOOT_HHMM="$2"; shift 2 ;;
+      --no-reboot-with-users) UNATTENDED_REBOOT_WITH_USERS="false"; shift ;;
+      --upgrade-tz) require_arg "$1" $#; UPGRADE_WINDOW_TZ="$2"; shift 2 ;;
+      --upgrade-start) require_arg "$1" $#; UPGRADE_START_HHMM="$2"; shift 2 ;;
+      --upgrade-delay) require_arg "$1" $#; UPGRADE_RANDOM_MIN="$2"; shift 2 ;;
+      --reboot-time) require_arg "$1" $#; REBOOT_HHMM="$2"; shift 2 ;;
       --no-bbr) ENABLE_BBR="false"; shift ;;
-      --qdisc) QDISC_ALGO="$2"; shift 2 ;;
+      --qdisc) require_arg "$1" $#; QDISC_ALGO="$2"; shift 2 ;;
       --no-tcp-tuning) ENABLE_TCP_BUFFER_TUNING="false"; shift ;;
       --nofile-tuning) ENABLE_NOFILE_TUNING="true"; shift ;;
       --no-nofile-tuning) ENABLE_NOFILE_TUNING="false"; shift ;;
@@ -1538,16 +1615,16 @@ parse_args() {
         NOFILE_LIMIT="$2"; ENABLE_NOFILE_TUNING="true"; shift 2
         ;;
       --nofile-limit=*) NOFILE_LIMIT="${1#*=}"; ENABLE_NOFILE_TUNING="true"; shift ;;
-      --swap) SWAP_SIZE="$2"; shift 2 ;;
-      --swappiness) SWAPPINESS="$2"; shift 2 ;;
-      --zram) ENABLE_ZRAM="$2"; shift 2 ;;
-      --zram-fraction) ZRAM_FRACTION="$2"; shift 2 ;;
-      --zram-max) ZRAM_MAX_SIZE="$2"; shift 2 ;;
+      --swap) require_arg "$1" $#; SWAP_SIZE="$2"; shift 2 ;;
+      --swappiness) require_arg "$1" $#; SWAPPINESS="$2"; shift 2 ;;
+      --zram) require_arg "$1" $#; ENABLE_ZRAM="$2"; shift 2 ;;
+      --zram-fraction) require_arg "$1" $#; ZRAM_FRACTION="$2"; shift 2 ;;
+      --zram-max) require_arg "$1" $#; ZRAM_MAX_SIZE="$2"; shift 2 ;;
       --no-log-limits) ENABLE_LOG_LIMITS="false"; shift ;;
-      --timezone) TIMEZONE="$2"; AUTO_TIMEZONE="false"; shift 2 ;;
+      --timezone) require_arg "$1" $#; TIMEZONE="$2"; AUTO_TIMEZONE="false"; shift 2 ;;
       --auto-timezone) AUTO_TIMEZONE="true"; shift ;;
       --no-ntp) ENABLE_NTP="false"; shift ;;
-      --save-config) SAVE_CONFIG_PATH="$2"; shift 2 ;;
+      --save-config) require_arg "$1" $#; SAVE_CONFIG_PATH="$2"; shift 2 ;;
       -h|--help) usage; exit 0 ;;
       *) die_t L10N_ERR_ARG_UNKNOWN "Unknown option: {1} (use --help for usage)" "$1" ;;
     esac
@@ -1638,12 +1715,10 @@ prompt_admin_password_if_needed() {
   if [[ -z "$ADMIN_PASSWORD" ]]; then
     local set_pw="false"
     local pw_required="false"
-    if [[ "$ADMIN_NOPASSWD" == "false" ]]; then
-      if ! id "$ADMIN_USER" >/dev/null 2>&1 || [[ "$(passwd -S "$ADMIN_USER" 2>/dev/null | awk '{print $2}')" != "P" ]]; then
-        info_t L10N_INFO_SUDO_NEEDS_PW "Since passwordless sudo is disabled, '{1}' needs a password for sudo." "$ADMIN_USER"
-        set_pw="true"
-        pw_required="true"
-      fi
+    if [[ "$ADMIN_NOPASSWD" == "false" ]] && ! user_has_usable_password "$ADMIN_USER"; then
+      info_t L10N_INFO_SUDO_NEEDS_PW "Since passwordless sudo is disabled, '{1}' needs a password for sudo." "$ADMIN_USER"
+      set_pw="true"
+      pw_required="true"
     fi
     prompt_bool_t set_pw "$set_pw" L10N_PROMPT_ADMIN_SET_PW "Set/update login password for '{1}'?" "$ADMIN_USER"
     if [[ "$set_pw" == "true" ]]; then
@@ -1710,7 +1785,7 @@ gather_interactive_options() {
     echo_t L10N_PQ_KEX_MENU_1 "  1) prepend - Offer PQ-hybrid KEX with classical compatibility"
     echo_t L10N_PQ_KEX_MENU_2 "  2) strict  - Require PQ-hybrid KEX only (rejects clients without sntrup761/mlkem768)"
     echo_t L10N_PQ_KEX_MENU_3 "  3) off     - Leave existing KexAlgorithms configuration untouched"
-    echo_t L10N_PQ_KEX_MENU_4 "  4) disable_unsafe - Exclude listed classical algorithms from the OpenSSH defaults (default)"
+    echo_t L10N_PQ_KEX_MENU_4 "  4) disable_unsafe - Exclude SHA-1, <=2048-bit DH & 256-bit curves (keeps PQ + P-384/P-521) (default)"
     prompt_val_t SSH_PQ_KEX "${SSH_PQ_KEX,,}" L10N_PROMPT_SSH_PQ_KEX "SSH key exchange mode"
     case "${SSH_PQ_KEX,,}" in
       1|prepend) SSH_PQ_KEX="prepend"; break ;;
@@ -1724,7 +1799,7 @@ gather_interactive_options() {
   while true; do
     echo_t L10N_FW_MENU_TITLE "Firewall options:"
     echo_t L10N_FW_MENU_1 "  1) ufw            - Install & enable UFW (deny incoming, allow SSH + extra ports)"
-    echo_t L10N_FW_MENU_2 "  2) nftables-setup - Install & configure a clean /etc/nftables.conf"
+    echo_t L10N_FW_MENU_2 "  2) nftables-setup - Install & configure /etc/nftables.conf (WARNING: flushes all existing rulesets)"
     echo_t L10N_FW_MENU_3 "  3) nftables-keep  - Do not install UFW; leave existing nftables untouched"
     echo_t L10N_FW_MENU_4 "  4) none           - Skip firewall configuration"
     prompt_val_t FIREWALL_MODE "$FIREWALL_MODE" L10N_PROMPT_FIREWALL_MODE "Firewall mode"
@@ -1760,6 +1835,7 @@ gather_interactive_options() {
     prompt_val_t UPGRADE_START_HHMM "$UPGRADE_START_HHMM" L10N_PROMPT_UPGRADE_START "Unattended upgrade start time (HH:MM in {1})" "$UPGRADE_WINDOW_TZ"
     prompt_val_t UPGRADE_RANDOM_MIN "$UPGRADE_RANDOM_MIN" L10N_PROMPT_UPGRADE_DELAY "Randomized delay in minutes"
     if [[ "$UNATTENDED_AUTO_REBOOT" == "true" ]]; then
+      prompt_bool_t UNATTENDED_REBOOT_WITH_USERS "$UNATTENDED_REBOOT_WITH_USERS" L10N_PROMPT_REBOOT_WITH_USERS "Allow automatic reboot even when user sessions are active?"
       prompt_val_t REBOOT_HHMM "$REBOOT_HHMM" L10N_PROMPT_REBOOT_TIME "Automatic reboot time (HH:MM in {1})" "$UPGRADE_WINDOW_TZ"
     fi
   fi
@@ -1859,6 +1935,13 @@ validate_all_inputs() {
     validate_username "$DEPLOY_USER" || die_t L10N_ERR_VAL_DEPLOY_USER "Invalid DEPLOY_USER: {1}" "$DEPLOY_USER"
     [[ "$DEPLOY_USER" != "$ADMIN_USER" ]] || die_t L10N_ERR_VAL_DEPLOY_EQUALS_ADMIN "DEPLOY_USER cannot equal ADMIN_USER"
   fi
+  if [[ "$ADMIN_NOPASSWD" == "false" && -z "$ADMIN_PASSWORD" ]]; then
+    if (( EUID == 0 )); then
+      user_has_usable_password "$ADMIN_USER" || die_t L10N_ERR_NOPASSWD_NEEDS_PW_CLI "Cannot disable NOPASSWD sudo for '{1}' without a password (provide --password-file or ADMIN_PASSWORD)." "$ADMIN_USER"
+    elif ! id "$ADMIN_USER" >/dev/null 2>&1; then
+      die_t L10N_ERR_NOPASSWD_NEEDS_PW_CLI "Cannot disable NOPASSWD sudo for '{1}' without a password (provide --password-file or ADMIN_PASSWORD)." "$ADMIN_USER"
+    fi
+  fi
   validate_port "$SSH_PORT" || die_t L10N_ERR_VAL_SSH_PORT "Invalid SSH_PORT: {1}" "$SSH_PORT"
   case "$PERMIT_ROOT_LOGIN" in
     no|prohibit-password|yes) ;;
@@ -1907,11 +1990,36 @@ validate_all_inputs() {
   fi
   parse_size_to_mib "$ZRAM_MAX_SIZE" >/dev/null || die_t L10N_ERR_VAL_ZRAM_MAX "Invalid ZRAM_MAX_SIZE: {1} (use e.g. 4G, 2048M, 0)" "$ZRAM_MAX_SIZE"
   [[ "$ZRAM_ALGO" =~ ^[a-zA-Z0-9_-]+$ ]] || die_t L10N_ERR_VAL_ZRAM_ALGO "Invalid ZRAM_ALGO: {1}" "$ZRAM_ALGO"
+  if [[ "$ENABLE_ZRAM" != "false" ]] && ! zram_algo_supported "$ZRAM_ALGO"; then
+    local avail_zram_algos=""
+    avail_zram_algos="$(tr -d '[]' < /sys/block/zram0/comp_algorithm 2>/dev/null || true)"
+    die_t L10N_ERR_VAL_ZRAM_ALGO_UNSUPPORTED "Unsupported ZRAM_ALGO '{1}' (kernel supports: {2})." "$ZRAM_ALGO" "${avail_zram_algos:-unknown}"
+  fi
   if [[ "${SWAPPINESS,,}" == "auto" || "${SWAPPINESS,,}" == "default" ]]; then
     SWAPPINESS="${SWAPPINESS,,}"
-  elif [[ -n "$SWAPPINESS" ]]; then
+  else
     [[ "$SWAPPINESS" =~ ^[0-9]+$ ]] && (( 10#$SWAPPINESS >= 0 && 10#$SWAPPINESS <= 200 )) || die_t L10N_ERR_VAL_SWAPPINESS "Invalid SWAPPINESS: {1} (expected auto, 0-200, or default)" "$SWAPPINESS"
     SWAPPINESS="$(( 10#$SWAPPINESS ))"
+  fi
+
+  validate_journal_size "$JOURNAL_MAX_USE" || die_t L10N_ERR_VAL_JOURNAL_SIZE "Invalid {1}: '{2}' (expected positive systemd size like 50M, 10M, 1G)" "JOURNAL_MAX_USE" "$JOURNAL_MAX_USE"
+  validate_journal_size "$JOURNAL_MAX_FILE" || die_t L10N_ERR_VAL_JOURNAL_SIZE "Invalid {1}: '{2}' (expected positive systemd size like 50M, 10M, 1G)" "JOURNAL_MAX_FILE" "$JOURNAL_MAX_FILE"
+  validate_journal_size "$JOURNAL_RUNTIME_MAX" || die_t L10N_ERR_VAL_JOURNAL_SIZE "Invalid {1}: '{2}' (expected positive systemd size like 50M, 10M, 1G)" "JOURNAL_RUNTIME_MAX" "$JOURNAL_RUNTIME_MAX"
+
+  [[ ! "$LANG_BASE_URL" =~ ^http:// ]] || die_t L10N_ERR_VAL_HTTPS_URL "Plain HTTP is not allowed for {1}: '{2}' (HTTPS required)" "LANG_BASE_URL" "$LANG_BASE_URL"
+  [[ ! "$PRESET_BASE_URL" =~ ^http:// ]] || die_t L10N_ERR_VAL_HTTPS_URL "Plain HTTP is not allowed for {1}: '{2}' (HTTPS required)" "PRESET_BASE_URL" "$PRESET_BASE_URL"
+
+  if [[ -n "$SAVE_CONFIG_PATH" ]]; then
+    local save_dir=""
+    [[ "$SAVE_CONFIG_PATH" != *$'\n'* && ! -d "$SAVE_CONFIG_PATH" ]] ||
+      die_t L10N_ERR_VAL_SAVE_CONFIG "Invalid --save-config path '{1}': parent directory must exist and be writable (and target must not be a directory)" "$SAVE_CONFIG_PATH"
+    save_dir="$(dirname -- "$SAVE_CONFIG_PATH")"
+    [[ -d "$save_dir" ]] ||
+      die_t L10N_ERR_VAL_SAVE_CONFIG "Invalid --save-config path '{1}': parent directory must exist and be writable (and target must not be a directory)" "$SAVE_CONFIG_PATH"
+    if (( EUID == 0 )) || [[ "$DRY_RUN" != "true" ]]; then
+      [[ -w "$save_dir" ]] ||
+        die_t L10N_ERR_VAL_SAVE_CONFIG "Invalid --save-config path '{1}': parent directory must exist and be writable (and target must not be a directory)" "$SAVE_CONFIG_PATH"
+    fi
   fi
 
   TIMEZONE="$(resolve_tz_alias "$TIMEZONE")"
@@ -1982,9 +2090,16 @@ setup_user_account() {
   if [[ "$grant_sudo" == "true" ]]; then
     usermod -aG sudo "$username"
     if [[ "$nopasswd" == "true" ]]; then
-      printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$username" > "$sudoers_file"
-      chmod 440 "$sudoers_file"
-      visudo -cf "$sudoers_file" >/dev/null
+      local tmp_sudoers=""
+      tmp_sudoers="$(mktemp)"
+      printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$username" > "$tmp_sudoers"
+      chmod 440 "$tmp_sudoers"
+      if ! visudo -cf "$tmp_sudoers" >/dev/null; then
+        rm -f "$tmp_sudoers"
+        die "Generated sudoers entry failed visudo validation for '$username'."
+      fi
+      install -m 0440 -- "$tmp_sudoers" "$sudoers_file"
+      rm -f "$tmp_sudoers"
       ok_t L10N_OK_SUDO_NOPASSWD "Granted passwordless sudo to '{1}'." "$username"
     else
       rm -f "$sudoers_file"
@@ -2322,13 +2437,9 @@ configure_ssh_hardening() (
       diffie-hellman-group1-sha1
       diffie-hellman-group14-sha1
       diffie-hellman-group14-sha256
-      diffie-hellman-group16-sha512
-      diffie-hellman-group18-sha512
       diffie-hellman-group-exchange-sha1
       diffie-hellman-group-exchange-sha256
       ecdh-sha2-nistp256
-      ecdh-sha2-nistp384
-      ecdh-sha2-nistp521
       curve25519-sha256
       curve25519-sha256@libssh.org
     )
@@ -2377,8 +2488,10 @@ configure_ssh_hardening() (
   if [[ "$eff_root" != "$PERMIT_ROOT_LOGIN" ]]; then
     die_t L10N_ERR_SSH_EFF_ROOT "Effective sshd PermitRootLogin is '{1}' (expected '{2}'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_root" "$PERMIT_ROOT_LOGIN"
   fi
-  if [[ "$DISABLE_PASSWORD_AUTH" == "true" && "$eff_pw" != "no" ]]; then
-    die_t L10N_ERR_SSH_EFF_PW "Effective sshd PasswordAuthentication is '{1}' (expected 'no'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_pw"
+  local expected_pw="yes"
+  [[ "$DISABLE_PASSWORD_AUTH" == "true" ]] && expected_pw="no"
+  if [[ "$eff_pw" != "$expected_pw" ]]; then
+    die_t L10N_ERR_SSH_EFF_PW "Effective sshd PasswordAuthentication is '{1}' (expected '{2}'). Check /etc/ssh/sshd_config and /etc/ssh/sshd_config.d/." "$eff_pw" "$expected_pw"
   fi
   if [[ -n "$expected_kex" && "$eff_kex" != "$expected_kex" ]]; then
     die_t L10N_ERR_SSH_KEX_POLICY "Effective sshd KexAlgorithms is '{1}' (expected '{2}')." "$eff_kex" "$expected_kex"
@@ -2457,18 +2570,22 @@ configure_ssh_hardening() (
 install_packages() {
   step_t L10N_STEP_PACKAGES "Packages & System Upgrade"
   export DEBIAN_FRONTEND=noninteractive
+  local -a apt_opts=(
+    -o Dpkg::Options::=--force-confdef
+    -o Dpkg::Options::=--force-confold
+  )
   apt-get update
 
   if [[ "$RUN_APT_UPGRADE" == "true" ]]; then
     if [[ "$APT_DIST_UPGRADE" == "true" ]]; then
-      apt-get dist-upgrade -y
+      apt-get dist-upgrade -y "${apt_opts[@]}"
     else
-      apt-get upgrade -y
+      apt-get upgrade -y "${apt_opts[@]}"
     fi
     ok_t L10N_OK_PKG_UPGRADED "System packages upgraded."
   fi
 
-  local pkgs=(sudo iproute2)
+  local pkgs=(sudo iproute2 openssh-server)
   case "$FIREWALL_MODE" in
     ufw) pkgs+=(ufw) ;;
     nftables-setup) pkgs+=(nftables) ;;
@@ -2477,7 +2594,7 @@ install_packages() {
       [[ "$ENABLE_FAIL2BAN" == "true" ]] && pkgs+=(nftables)
       ;;
   esac
-  [[ "$ENABLE_FAIL2BAN" == "true" ]] && pkgs+=(fail2ban)
+  [[ "$ENABLE_FAIL2BAN" == "true" ]] && pkgs+=(fail2ban python3-systemd)
   [[ "$ENABLE_UNATTENDED" == "true" ]] && pkgs+=(unattended-upgrades apt-listchanges)
   if [[ "$ENABLE_NTP" == "true" ]] && ! is_container; then
     if ! systemctl is-active --quiet chrony 2>/dev/null && ! dpkg -s chrony >/dev/null 2>&1; then
@@ -2506,7 +2623,7 @@ install_packages() {
     fi
   fi
 
-  apt-get install -y "${pkgs[@]}"
+  apt-get install -y "${apt_opts[@]}" "${pkgs[@]}"
   ok_t L10N_OK_PKGS_INSTALLED "Installed packages: {1}" "${pkgs[*]}"
 }
 
@@ -2541,7 +2658,9 @@ configure_firewall() {
             [[ -n "${seen_udp[${BASH_REMATCH[1]}]:-}" ]] || { udp_ports+=("${BASH_REMATCH[1]}"); seen_udp[${BASH_REMATCH[1]}]=1; }
           fi
         elif [[ "$p" =~ ^([0-9]+)$ ]]; then
+          # Match ufw semantics: bare ports open both TCP and UDP.
           [[ -n "${seen_tcp[${BASH_REMATCH[1]}]:-}" ]] || { tcp_ports+=("${BASH_REMATCH[1]}"); seen_tcp[${BASH_REMATCH[1]}]=1; }
+          [[ -n "${seen_udp[${BASH_REMATCH[1]}]:-}" ]] || { udp_ports+=("${BASH_REMATCH[1]}"); seen_udp[${BASH_REMATCH[1]}]=1; }
         else
           die_t L10N_ERR_NFT_PORT_SYNTAX "Unsupported port syntax for nftables: '{1}' (expected e.g. 80/tcp or 51820/udp)" "$p"
         fi
@@ -2564,7 +2683,7 @@ configure_firewall() {
         echo "    ct state invalid drop"
         echo "    ct state established,related accept"
         echo "    ip protocol icmp accept"
-        echo "    ip6 nexthdr icmpv6 accept"
+        echo "    meta l4proto ipv6-icmp accept"
         echo "    tcp dport { ${tcp_list} } accept"
         if [[ -n "$udp_list" ]]; then
           echo "    udp dport { ${udp_list} } accept"
@@ -2585,6 +2704,7 @@ configure_firewall() {
       ok_t L10N_OK_NFT_ENABLED "Configured and enabled nftables (/etc/nftables.conf)."
       ;;
     nftables-keep)
+      # Note: installing nftables for fail2ban leaves nftables.service disabled on Debian/Ubuntu.
       info_t L10N_INFO_NFT_KEEP "Leaving existing nftables configuration untouched."
       ;;
     none)
@@ -2594,7 +2714,44 @@ configure_firewall() {
 }
 
 configure_fail2ban() {
-  [[ "$ENABLE_FAIL2BAN" == "true" ]] || return 0
+  local jail_cfg="/etc/fail2ban/jail.d/99-vps-setup.conf"
+  local legacy_jail="/etc/fail2ban/jail.local"
+
+  if [[ "$ENABLE_FAIL2BAN" != "true" ]]; then
+    local removed_f2b=false
+    if [[ -e "$jail_cfg" || -L "$jail_cfg" ]]; then
+      rm -f "$jail_cfg"
+      removed_f2b=true
+    fi
+    if file_has_managed_marker "$legacy_jail"; then
+      rm -f "$legacy_jail"
+      removed_f2b=true
+    fi
+    if [[ "$removed_f2b" == "true" ]]; then
+      if has_systemd_pid1 && systemctl list-unit-files fail2ban.service --no-legend 2>/dev/null | awk '{print $1}' | grep -Fxq fail2ban.service; then
+        local has_admin_jails=false f=""
+        [[ -f "$legacy_jail" ]] && has_admin_jails=true
+        if [[ "$has_admin_jails" == "false" ]]; then
+          shopt -s nullglob
+          for f in /etc/fail2ban/jail.d/*.conf /etc/fail2ban/jail.d/*.local; do
+            case "${f##*/}" in
+              99-vps-setup.conf|defaults-debian.conf) continue ;;
+              *) has_admin_jails=true; break ;;
+            esac
+          done
+          shopt -u nullglob
+        fi
+        if [[ "$has_admin_jails" == "true" ]]; then
+          systemctl reload-or-restart fail2ban 2>/dev/null || true
+        else
+          systemctl disable --now fail2ban 2>/dev/null || true
+        fi
+      fi
+      info_t L10N_INFO_F2B_REMOVED "Disabled and removed managed Fail2ban configuration ({1})." "$jail_cfg"
+    fi
+    return 0
+  fi
+
   step_t L10N_STEP_FAIL2BAN "Fail2ban"
 
   local banaction_cfg=""
@@ -2602,13 +2759,18 @@ configure_fail2ban() {
     banaction_cfg=$'banaction = nftables[type=multiport]\nbanaction_allports = nftables[type=allports]'
   fi
 
-  local jail_bak=""
-  if [[ -f /etc/fail2ban/jail.local ]]; then
-    jail_bak="/etc/fail2ban/jail.local.bak.$(date +%s)"
-    cp -a /etc/fail2ban/jail.local "$jail_bak"
+  mkdir -p /etc/fail2ban/jail.d
+  local jail_bak="" legacy_bak=""
+  if [[ -f "$jail_cfg" ]]; then
+    jail_bak="${jail_cfg}.bak.$(date +%s)"
+    cp -a "$jail_cfg" "$jail_bak"
+  fi
+  if file_has_managed_marker "$legacy_jail"; then
+    legacy_bak="${legacy_jail}.bak.$(date +%s)"
+    mv -f "$legacy_jail" "$legacy_bak"
   fi
 
-  cat <<EOF > /etc/fail2ban/jail.local
+  cat <<EOF > "$jail_cfg"
 # Managed by vps-setup.sh
 [DEFAULT]
 bantime = ${FAIL2BAN_BANTIME}
@@ -2626,15 +2788,19 @@ EOF
     local f2b_test_out=""
     if ! f2b_test_out="$(fail2ban-client -t 2>&1)"; then
       if [[ -n "$jail_bak" ]]; then
-        mv -f "$jail_bak" /etc/fail2ban/jail.local
+        mv -f "$jail_bak" "$jail_cfg"
       else
-        rm -f /etc/fail2ban/jail.local
+        rm -f "$jail_cfg"
       fi
+      [[ -n "$legacy_bak" ]] && mv -f "$legacy_bak" "$legacy_jail"
       printf '%s\n' "$f2b_test_out" >&2
-      die_t L10N_ERR_F2B_VALIDATION "Generated /etc/fail2ban/jail.local failed fail2ban-client -t validation."
+      die_t L10N_ERR_F2B_VALIDATION "Generated /etc/fail2ban/jail.d/99-vps-setup.conf failed fail2ban-client -t validation."
     fi
   fi
   [[ -n "$jail_bak" ]] && rm -f "$jail_bak"
+  if [[ -n "$legacy_bak" ]]; then
+    info_t L10N_INFO_F2B_MIGRATED "Migrated legacy {1} to {2} (backup kept at {3})." "$legacy_jail" "$jail_cfg" "$legacy_bak"
+  fi
 
   systemctl enable --now fail2ban
   systemctl restart fail2ban
@@ -2642,10 +2808,54 @@ EOF
 }
 
 configure_unattended_upgrades() {
-  [[ "$ENABLE_UNATTENDED" == "true" ]] || return 0
+  local auto_cfg="/etc/apt/apt.conf.d/20auto-upgrades"
+  local custom_cfg="/etc/apt/apt.conf.d/99unattended-upgrades-custom"
+  local daily_timer_override="/etc/systemd/system/apt-daily.timer.d/override.conf"
+  local upgrade_timer_override="/etc/systemd/system/apt-daily-upgrade.timer.d/override.conf"
+  local reboot_svc_override="/etc/systemd/system/apt-daily-upgrade.service.d/override.conf"
+  local reboot_helper="/usr/local/lib/vps-setup/refresh-reboot-time.sh"
+
+  if [[ "$ENABLE_UNATTENDED" != "true" ]]; then
+    local removed_ua=false was_managed_custom=false f=""
+    if file_has_managed_marker "$custom_cfg"; then
+      rm -f "$custom_cfg"
+      removed_ua=true
+      was_managed_custom=true
+    fi
+    if file_has_managed_marker "$auto_cfg" || { [[ "$was_managed_custom" == "true" && -f "$auto_cfg" ]] && grep -Fq 'APT::Periodic::MaxSize "100";' "$auto_cfg"; }; then
+      rm -f "$auto_cfg"
+      removed_ua=true
+    fi
+    for f in "$daily_timer_override" "$upgrade_timer_override"; do
+      if file_has_managed_marker "$f"; then
+        rm -f "$f"
+        removed_ua=true
+      fi
+    done
+    if file_has_managed_marker "$reboot_svc_override" || { [[ -f "$reboot_svc_override" ]] && grep -Fq -e '/etc/apt/apt.conf.d/99unattended-upgrades-custom' -e "$reboot_helper" "$reboot_svc_override"; }; then
+      rm -f "$reboot_svc_override"
+      removed_ua=true
+    fi
+    if [[ -e "$reboot_helper" || -L "$reboot_helper" ]]; then
+      rm -f "$reboot_helper"
+      removed_ua=true
+    fi
+    if [[ "$removed_ua" == "true" ]]; then
+      rmdir /usr/local/lib/vps-setup 2>/dev/null || true
+      rmdir /etc/systemd/system/apt-daily.timer.d /etc/systemd/system/apt-daily-upgrade.timer.d /etc/systemd/system/apt-daily-upgrade.service.d 2>/dev/null || true
+      if has_systemd_pid1; then
+        systemctl daemon-reload
+        systemctl disable --now unattended-upgrades 2>/dev/null || true
+      fi
+      info_t L10N_INFO_UNATTENDED_REMOVED "Removed managed unattended-upgrades configuration."
+    fi
+    return 0
+  fi
+
   step_t L10N_STEP_UNATTENDED "Unattended Upgrades"
 
-  cat <<'EOF' > /etc/apt/apt.conf.d/20auto-upgrades
+  cat <<'EOF' > "$auto_cfg"
+// Managed by vps-setup.sh
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Download-Upgradeable-Packages "1";
 APT::Periodic::AutocleanInterval "7";
@@ -2666,7 +2876,7 @@ EOF
     echo "Unattended-Upgrade::Automatic-Reboot \"${UNATTENDED_AUTO_REBOOT}\";"
     echo "Unattended-Upgrade::Automatic-Reboot-WithUsers \"${UNATTENDED_REBOOT_WITH_USERS}\";"
     echo "Unattended-Upgrade::Automatic-Reboot-Time \"${LOCAL_REBOOT_HHMM}\";"
-  } > /etc/apt/apt.conf.d/99unattended-upgrades-custom
+  } > "$custom_cfg"
 
   local timer_tz_suffix=""
   if [[ "$UPGRADE_WINDOW_TZ" != "local" ]]; then
@@ -2674,29 +2884,55 @@ EOF
   fi
 
   mkdir -p /etc/systemd/system/apt-daily.timer.d /etc/systemd/system/apt-daily-upgrade.timer.d /etc/systemd/system/apt-daily-upgrade.service.d
-  cat <<EOF > /etc/systemd/system/apt-daily.timer.d/override.conf
+  cat <<EOF > "$daily_timer_override"
+# Managed by vps-setup.sh
 [Timer]
 OnCalendar=
 OnCalendar=*-*-* ${REF_DAILY_HHMM}${timer_tz_suffix}
 RandomizedDelaySec=30m
 EOF
 
-  cat <<EOF > /etc/systemd/system/apt-daily-upgrade.timer.d/override.conf
+  cat <<EOF > "$upgrade_timer_override"
+# Managed by vps-setup.sh
 [Timer]
 OnCalendar=
 OnCalendar=*-*-* ${UPGRADE_START_HHMM}${timer_tz_suffix}
 RandomizedDelaySec=${UPGRADE_RANDOM_MIN}m
 EOF
 
-  local reboot_svc_override="/etc/systemd/system/apt-daily-upgrade.service.d/override.conf"
   if [[ "$UNATTENDED_AUTO_REBOOT" == "true" && "$UPGRADE_WINDOW_TZ" != "local" && "$UPGRADE_WINDOW_TZ" != "$TIMEZONE" ]]; then
-    # Shutdown accepts local wall time only, so refresh Automatic-Reboot-Time before each run to follow DST.
+    # Shutdown accepts local wall time only, so refresh Automatic-Reboot-Time via a helper script (no systemd $ expansion).
+    mkdir -p "${reboot_helper%/*}"
+    cat <<EOF > "$reboot_helper"
+#!/bin/sh
+set -u
+cfg='${custom_cfg}'
+[ -f "\$cfg" ] || exit 0
+tz='${UPGRADE_WINDOW_TZ}'
+ref='${REBOOT_HHMM}'
+now=\$(TZ="\$tz" date +%s) &&
+  d=\$(TZ="\$tz" date +%F) &&
+  tgt=\$(TZ="\$tz" date -d "\$d \$ref" +%s) &&
+  { [ "\$now" -lt "\$tgt" ] || tgt=\$(TZ="\$tz" date -d "\$d \$ref +1 day" +%s); } &&
+  hm=\$(date -d "@\$tgt" +%H:%M) &&
+  [ -n "\$hm" ] &&
+  sed -i "/^Unattended-Upgrade::Automatic-Reboot-Time /s/[0-9][0-9]:[0-9][0-9]/\$hm/" "\$cfg" &&
+  exit 0
+echo "vps-setup: failed to refresh Automatic-Reboot-Time in \$cfg" >&2
+exit 1
+EOF
+    chmod 0755 "$reboot_helper"
     cat <<EOF > "$reboot_svc_override"
+# Managed by vps-setup.sh
 [Service]
-ExecStartPre=-/bin/sh -c 'tz="${UPGRADE_WINDOW_TZ}"; ref="${REBOOT_HHMM}"; now=\$(TZ="\$tz" date +%%s) && d=\$(TZ="\$tz" date +%%F) && tgt=\$(TZ="\$tz" date -d "\$d \$ref" +%%s) && { [ "\$now" -lt "\$tgt" ] || tgt=\$(TZ="\$tz" date -d "\$d \$ref +1 day" +%%s); } && hm=\$(date -d "@\$tgt" +%%H:%%M) && [ -n "\$hm" ] && sed -i "/^Unattended-Upgrade::Automatic-Reboot-Time /s/[0-9][0-9]:[0-9][0-9]/\$hm/" /etc/apt/apt.conf.d/99unattended-upgrades-custom'
+ExecStartPre=-${reboot_helper}
 EOF
   else
-    rm -f "$reboot_svc_override"
+    if file_has_managed_marker "$reboot_svc_override" || { [[ -f "$reboot_svc_override" ]] && grep -Fq -e '/etc/apt/apt.conf.d/99unattended-upgrades-custom' -e "$reboot_helper" "$reboot_svc_override"; }; then
+      rm -f "$reboot_svc_override"
+    fi
+    rm -f "$reboot_helper"
+    rmdir /usr/local/lib/vps-setup 2>/dev/null || true
   fi
 
   systemctl daemon-reload
@@ -2964,12 +3200,39 @@ EOF
 }
 
 configure_zram() {
-  should_enable_zram || return 0
+  if ! should_enable_zram; then
+    if [[ "$ENABLE_ZRAM" == "false" ]]; then
+      local removed_zram=false
+      if file_has_managed_marker /etc/systemd/zram-generator.conf; then
+        rm -f /etc/systemd/zram-generator.conf
+        removed_zram=true
+      fi
+      if file_has_managed_marker /etc/default/zramswap; then
+        rm -f /etc/default/zramswap
+        removed_zram=true
+      fi
+      if [[ "$removed_zram" == "true" ]]; then
+        if has_systemd_pid1; then
+          systemctl stop dev-zram0.swap systemd-zram-setup@zram0.service 2>/dev/null || true
+          systemctl disable --now zramswap.service 2>/dev/null || true
+          systemctl daemon-reload
+        fi
+        swapoff /dev/zram0 2>/dev/null || true
+        info_t L10N_INFO_ZRAM_REMOVED "Disabled and removed managed zram swap configuration."
+      fi
+    fi
+    return 0
+  fi
   step_t L10N_STEP_ZRAM "Zram Compressed RAM Swap"
 
   if ! modprobe zram 2>/dev/null; then
     warn_t L10N_WARN_NO_ZRAM_MOD "Kernel does not support zram module; skipping zram."
     return 0
+  fi
+  if ! zram_algo_supported "$ZRAM_ALGO"; then
+    local avail_zram_algos=""
+    avail_zram_algos="$(tr -d '[]' < /sys/block/zram0/comp_algorithm 2>/dev/null || true)"
+    die_t L10N_ERR_VAL_ZRAM_ALGO_UNSUPPORTED "Unsupported ZRAM_ALGO '{1}' (kernel supports: {2})." "$ZRAM_ALGO" "${avail_zram_algos:-unknown}"
   fi
 
   local zram_mib max_mib
@@ -3021,30 +3284,70 @@ configure_swap() {
     if is_container; then
       warn_t L10N_WARN_SWAP_CONTAINER "Running inside a container; skipping swapfile creation (host manages swap)."
     else
-      local current_mib
+      local current_mib active_swaps
       current_mib="$(swapon --show=NAME,SIZE --bytes --noheadings 2>/dev/null | awk '$1 !~ /^\/dev\/zram/ {s+=$NF} END{printf "%.0f\n", int(s / 1048576)}')"
+      active_swaps="$(swapon --show=NAME --noheadings 2>/dev/null || true)"
 
       if (( current_mib >= target_mib - 32 )); then
         info_t L10N_INFO_SWAP_MEETS_TARGET "Existing active disk swap ({1} MiB) already meets target ({2} MiB)." "$current_mib" "$target_mib"
-      elif [[ -f /swapfile ]] && swapon --show=NAME --noheadings | grep -x '/swapfile' >/dev/null; then
-        warn_t L10N_WARN_SWAPFILE_ACTIVE "/swapfile is already active ({1} MiB total). Leaving existing swapfile untouched." "$current_mib"
+      elif [[ -f /swapfile ]] && grep -Fxq '/swapfile' <<< "$active_swaps"; then
+        warn_t L10N_WARN_SWAPFILE_ACTIVE "/swapfile is already active ({1} MiB total, below target {2} MiB). Leaving existing swapfile untouched." "$current_mib" "$target_mib"
       else
         local add_mib=$(( target_mib - current_mib ))
-        local swap_path="/swapfile"
-        if [[ -e "$swap_path" ]]; then
-          swap_path="/swapfile-extra"
+        local swap_path="" candidate="" suffix=1
+        is_swap_candidate_free() {
+          local p="$1"
+          [[ ! -e "$p" && ! -L "$p" ]] || return 1
+          ! grep -Fxq "$p" <<< "$active_swaps" || return 1
+          if [[ -r /etc/fstab ]] && grep -qE "^[[:space:]]*${p}([[:space:]]|$)" /etc/fstab; then
+            return 1
+          fi
+          return 0
+        }
+        for candidate in /swapfile /swapfile-extra; do
+          if is_swap_candidate_free "$candidate"; then
+            swap_path="$candidate"
+            break
+          fi
+        done
+        while [[ -z "$swap_path" ]]; do
+          (( ++suffix ))
+          candidate="/swapfile-extra-${suffix}"
+          if is_swap_candidate_free "$candidate"; then
+            swap_path="$candidate"
+          fi
+        done
+
+        local swap_dir="${swap_path%/*}" avail_mib=""
+        [[ -n "$swap_dir" ]] || swap_dir="/"
+        avail_mib="$(df -Pm "$swap_dir" 2>/dev/null | awk 'NR==2 {print $4}')"
+        if [[ "$avail_mib" =~ ^[0-9]+$ ]] && (( avail_mib <= add_mib + 128 )); then
+          warn_t L10N_WARN_SWAP_NO_SPACE "Insufficient free disk space on {1} ({2} MiB available, need > {3} MiB for swapfile); skipping swapfile creation." "$swap_dir" "$avail_mib" "$(( add_mib + 128 ))"
+        else
+          info_t L10N_INFO_SWAP_CREATING "Creating {1} MiB swapfile at {2}..." "$add_mib" "$swap_path"
+          local fs_type="" swap_ok=false
+          fs_type="$(stat -f -c %T "$swap_dir" 2>/dev/null || true)"
+          if [[ "$fs_type" == "btrfs" ]]; then
+            if command -v btrfs >/dev/null 2>&1 && btrfs filesystem mkswapfile --help >/dev/null 2>&1; then
+              btrfs filesystem mkswapfile --size "${add_mib}M" "$swap_path" && chmod 600 "$swap_path" && swap_ok=true
+            else
+              truncate -s 0 "$swap_path" && chattr +C "$swap_path" && dd if=/dev/zero of="$swap_path" bs=1M count="$add_mib" status=progress && chmod 600 "$swap_path" && mkswap "$swap_path" >/dev/null && swap_ok=true
+            fi
+          else
+            { fallocate -l "${add_mib}M" "$swap_path" 2>/dev/null || dd if=/dev/zero of="$swap_path" bs=1M count="$add_mib" status=progress; } && chmod 600 "$swap_path" && mkswap "$swap_path" >/dev/null && swap_ok=true
+          fi
+          if [[ "$swap_ok" == "true" ]] && swapon "$swap_path"; then
+            if ! grep -qE "^[[:space:]]*${swap_path}([[:space:]]|$)" /etc/fstab; then
+              printf '%s none swap sw 0 0\n' "$swap_path" >> /etc/fstab
+            fi
+            local total_swap_mib
+            total_swap_mib="$(free -m | awk '/^Swap:/{print $2}')"
+            ok_t L10N_OK_SWAP_ENABLED "Swap enabled at {1} (total active swap now {2} MiB)." "$swap_path" "$total_swap_mib"
+          else
+            rm -f "$swap_path"
+            warn_t L10N_WARN_SWAP_FAILED "Failed to create or enable swapfile at {1}; continuing without new swapfile." "$swap_path"
+          fi
         fi
-        info_t L10N_INFO_SWAP_CREATING "Creating {1} MiB swapfile at {2}..." "$add_mib" "$swap_path"
-        fallocate -l "${add_mib}M" "$swap_path" 2>/dev/null || dd if=/dev/zero of="$swap_path" bs=1M count="$add_mib" status=progress
-        chmod 600 "$swap_path"
-        mkswap "$swap_path" >/dev/null
-        swapon "$swap_path"
-        if ! grep -qE "^${swap_path}[[:space:]]" /etc/fstab; then
-          printf '%s none swap sw 0 0\n' "$swap_path" >> /etc/fstab
-        fi
-        local total_swap_mib
-        total_swap_mib="$(free -m | awk '/^Swap:/{print $2}')"
-        ok_t L10N_OK_SWAP_ENABLED "Swap enabled at {1} (total active swap now {2} MiB)." "$swap_path" "$total_swap_mib"
       fi
     fi
   fi
@@ -3056,9 +3359,9 @@ configure_swap() {
   local eff_swappiness
   eff_swappiness="$(resolve_swappiness "$zram_active")"
 
+  rm -f /etc/sysctl.d/99-swappiness.conf
+  local mem_cfg="/etc/sysctl.d/99-zzz-memory-tuning.conf"
   if [[ -n "$eff_swappiness" && "$eff_swappiness" != "default" ]] || [[ "$zram_active" == "true" ]]; then
-    rm -f /etc/sysctl.d/99-swappiness.conf
-    local mem_cfg="/etc/sysctl.d/99-zzz-memory-tuning.conf"
     local -a mem_expected=()
     {
       echo "# Managed by vps-setup.sh"
@@ -3079,15 +3382,28 @@ configure_swap() {
     else
       warn_t L10N_WARN_MEM_PARTIAL "Memory tuning in {1} was rejected or only partially applied (see warnings above)." "$mem_cfg"
     fi
+  elif [[ -e "$mem_cfg" || -L "$mem_cfg" ]]; then
+    rm -f "$mem_cfg"
+    info_t L10N_INFO_MEM_REMOVED "Removed managed memory tuning drop-in ({1}); kernel defaults apply after sysctl reload/reboot." "$mem_cfg"
   fi
 }
 
 configure_log_limits() {
-  [[ "$ENABLE_LOG_LIMITS" == "true" ]] || return 0
+  local journal_cfg="/etc/systemd/journald.conf.d/99-vps-limit.conf"
+  if [[ "$ENABLE_LOG_LIMITS" != "true" ]]; then
+    if [[ -e "$journal_cfg" || -L "$journal_cfg" ]]; then
+      rm -f "$journal_cfg"
+      if has_systemd_pid1; then
+        systemctl restart systemd-journald 2>/dev/null || true
+      fi
+      info_t L10N_INFO_LOGS_REMOVED "Removed managed journald limits drop-in ({1})." "$journal_cfg"
+    fi
+    return 0
+  fi
   step_t L10N_STEP_LOGS "Journald & /var/log Protection"
 
   mkdir -p /etc/systemd/journald.conf.d
-  cat <<EOF > /etc/systemd/journald.conf.d/99-vps-limit.conf
+  cat <<EOF > "$journal_cfg"
 # Managed by vps-setup.sh
 [Journal]
 SystemMaxUse=${JOURNAL_MAX_USE}
@@ -3097,8 +3413,12 @@ RuntimeMaxFileSize=5M
 MaxRetentionSec=14day
 Compress=yes
 EOF
-  systemctl restart systemd-journald
-  journalctl --vacuum-size="${JOURNAL_MAX_USE}" >/dev/null 2>&1 || true
+  if has_systemd_pid1; then
+    systemctl restart systemd-journald
+    journalctl --vacuum-size="${JOURNAL_MAX_USE}" >/dev/null 2>&1 || true
+  else
+    warn_t L10N_WARN_NO_SYSTEMD "systemd is not running as PID 1; skipping runtime service action ({1})." "systemd-journald"
+  fi
 
   if [[ -f /etc/logrotate.conf ]]; then
     sed -i 's/^#compress$/compress/' /etc/logrotate.conf
@@ -3122,10 +3442,17 @@ EOF
 
 configure_time_ntp() {
   step_t L10N_STEP_TIME "Timezone & NTP"
-  timedatectl set-timezone "$TIMEZONE"
+  if command -v timedatectl >/dev/null 2>&1 && has_systemd_pid1; then
+    timedatectl set-timezone "$TIMEZONE"
+  else
+    ln -sf "/usr/share/zoneinfo/${TIMEZONE}" /etc/localtime
+    printf '%s\n' "$TIMEZONE" > /etc/timezone
+  fi
   if [[ "$ENABLE_NTP" == "true" ]]; then
     if is_container; then
       info_t L10N_INFO_NTP_CONTAINER "Running inside a container; clock sync is managed by the host."
+    elif ! has_systemd_pid1; then
+      warn_t L10N_WARN_NO_SYSTEMD "systemd is not running as PID 1; skipping runtime service action ({1})." "NTP"
     elif systemctl is-active --quiet chrony 2>/dev/null || dpkg -s chrony >/dev/null 2>&1; then
       systemctl enable --now chrony
       info_t L10N_INFO_NTP_CHRONY "Preserving active chrony NTP service."
@@ -3189,10 +3516,10 @@ print_plan_summary() {
   eff_swap="$(resolve_swappiness "$zram_will_enable")"
 
   local admin_pw_state="$w_unchanged"
-  [[ -n "$ADMIN_PASSWORD" ]] && admin_pw_state="$w_set"
+  [[ -n "${ADMIN_PASSWORD:-}" ]] && admin_pw_state="$w_set"
 
   local deploy_desc="$w_disabled" deploy_pw_state="$w_locked"
-  [[ -n "$DEPLOY_PASSWORD" ]] && deploy_pw_state="$w_set"
+  [[ -n "${DEPLOY_PASSWORD:-}" ]] && deploy_pw_state="$w_set"
   if [[ "$CREATE_DEPLOY_USER" == "true" ]]; then
     fmt_msg deploy_desc L10N_SUM_DEPLOY_DETAIL "{1} (share_key={2}, password={3})" "$DEPLOY_USER" "$DEPLOY_SHARE_SSH_KEY" "$deploy_pw_state"
   fi
@@ -3210,7 +3537,7 @@ print_plan_summary() {
   [[ "$INSTALL_FETCH_TOOL" == "true" ]] && fmt_msg fetch_desc L10N_SUM_FETCH_AUTO "auto (fastfetch -> neofetch after apt update)"
 
   local ua_extra=""
-  [[ "$ENABLE_UNATTENDED" == "true" ]] && fmt_msg ua_extra L10N_SUM_UA_EXTRA " (all_origins={1}, auto_reboot={2})" "$UNATTENDED_ALL_ORIGINS" "$UNATTENDED_AUTO_REBOOT"
+  [[ "$ENABLE_UNATTENDED" == "true" ]] && fmt_msg ua_extra L10N_SUM_UA_EXTRA " (all_origins={1}, auto_reboot={2}, reboot_with_users={3})" "$UNATTENDED_ALL_ORIGINS" "$UNATTENDED_AUTO_REBOOT" "$UNATTENDED_REBOOT_WITH_USERS"
 
   local tcp_extra=""
   [[ "$ENABLE_TCP_BUFFER_TUNING" == "true" ]] && fmt_msg tcp_extra L10N_SUM_TCP_TIER " ({1} MiB -> {2} tier)" "$mem_mib" "$tier"
@@ -3231,10 +3558,19 @@ print_plan_summary() {
     fmt_msg nofile_desc L10N_SUM_NOFILE_OFF "{1} (systemd defaults untouched)" "$w_disabled"
   fi
 
+  local ssh_keys_count=0 ssh_keys_desc="$w_disabled"
+  if [[ -n "$RESOLVED_SSH_KEYS" ]]; then
+    ssh_keys_count="$(grep -c '[^[:space:]]' <<< "$RESOLVED_SSH_KEYS" || true)"
+    fmt_msg ssh_keys_desc L10N_SUM_SSH_KEYS_COUNT "{1} key(s) configured" "$ssh_keys_count"
+  else
+    fmt_msg ssh_keys_desc L10N_SUM_SSH_KEYS_NONE "none"
+  fi
+
   step_t L10N_STEP_SUMMARY "Resolved Configuration"
   echo_t L10N_SUM_ADMIN       "  Admin user         : {1} (nopasswd={2}, password={3})" "$ADMIN_USER" "$ADMIN_NOPASSWD" "$admin_pw_state"
   echo_t L10N_SUM_DEPLOY      "  Deploy user        : {1}" "$deploy_desc"
   echo_t L10N_SUM_SSH         "  SSH                : port={1}, password_auth={2}, root_login={3}, pq_kex={4}" "$SSH_PORT" "$ssh_pw_state" "$PERMIT_ROOT_LOGIN" "$SSH_PQ_KEX"
+  echo_t L10N_SUM_SSH_KEYS    "  SSH keys           : {1}" "$ssh_keys_desc"
   echo_t L10N_SUM_FIREWALL    "  Firewall           : {1}{2}" "$FIREWALL_MODE" "$fw_extra"
   echo_t L10N_SUM_FAIL2BAN    "  Fail2ban           : {1} (bantime={2}, findtime={3}, maxretry={4})" "$ENABLE_FAIL2BAN" "$FAIL2BAN_BANTIME" "$FAIL2BAN_FINDTIME" "$FAIL2BAN_MAXRETRY"
   echo_t L10N_SUM_APT         "  APT Upgrade now    : {1} (dist_upgrade={2})" "$RUN_APT_UPGRADE" "$APT_DIST_UPGRADE"
@@ -3281,10 +3617,14 @@ print_verification_report() {
     journalctl --disk-usage || true
   fi
   echo_t L10N_VER_TIME "--- Time ---"
-  timedatectl
+  if command -v timedatectl >/dev/null 2>&1 && has_systemd_pid1; then
+    timedatectl
+  else
+    cat /etc/timezone 2>/dev/null || date
+  fi
   if [[ "$ENABLE_UNATTENDED" == "true" ]]; then
     echo_t L10N_VER_TIMERS "--- Upgrade Timers ---"
-    systemctl list-timers apt-daily.timer apt-daily-upgrade.timer --no-pager || true
+    has_systemd_pid1 && systemctl list-timers apt-daily.timer apt-daily-upgrade.timer --no-pager || true
   fi
 }
 
@@ -3302,6 +3642,10 @@ main() {
 
   if [[ -n "$LOADED_PRESET_SOURCE" ]]; then
     info_t L10N_INFO_PRESET_LOADED "Loaded preset '{1}' ({2})." "$PRESET_NAME" "${LOADED_PRESET_SOURCE}${LOADED_PRESET_VERSION:+, v$LOADED_PRESET_VERSION}"
+    if [[ "$LOADED_PRESET_SOURCE" =~ ^https:// ]]; then
+      info_t L10N_INFO_PRESET_SEC_SETTINGS "Preset-baseline security settings (pre-prompt/key-discovery): admin={1}, nopasswd={2}, deploy={3}, root_login={4}, disable_pw_auth={5}, pq_kex={6}, firewall={7}, pubkey_override={8}" \
+        "$ADMIN_USER" "$ADMIN_NOPASSWD" "$CREATE_DEPLOY_USER" "$PERMIT_ROOT_LOGIN" "$DISABLE_PASSWORD_AUTH" "$SSH_PQ_KEX" "$FIREWALL_MODE" "$([[ -n "$SSH_PUBLIC_KEY" ]] && echo yes || echo no)"
+    fi
   fi
 
   if [[ "$INTERACTIVE" == "true" ]]; then
@@ -3340,6 +3684,7 @@ main() {
   install_packages
   configure_time_ntp
   configure_users
+  unset ADMIN_PASSWORD DEPLOY_PASSWORD
   configure_ssh_hardening
   configure_firewall
   configure_fail2ban
