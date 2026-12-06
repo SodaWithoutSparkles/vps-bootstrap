@@ -22,11 +22,14 @@ SSH_PORT="22"
 DISABLE_PASSWORD_AUTH="true"
 # no | prohibit-password | yes
 PERMIT_ROOT_LOGIN="no"
+# disable_unsafe (exclude SHA-1, <=2048-bit DH & 256-bit curves from defaults; keeps PQ + P-384/P-521) | prepend (offer PQ hybrids with classical fallback)
+# strict (require known PQ hybrids) | off (defer to site policy or OpenSSH defaults)
+SSH_PQ_KEX="disable_unsafe"
 
 # --- Firewall & Fail2ban ---
-# ufw | nftables-setup | nftables-keep | none
+# ufw | nftables-setup (note: issues flush ruleset, clearing existing Docker/nft rules) | nftables-keep | none
 FIREWALL_MODE="ufw"
-# Comma-separated extra ports to open (e.g. "80/tcp,443/tcp")
+# Comma-separated extra ports to open (e.g. "80/tcp,443/tcp"; bare port numbers open both TCP and UDP)
 EXTRA_PORTS=""
 
 ENABLE_FAIL2BAN="true"
@@ -42,8 +45,10 @@ COMMON_TOOLS="curl wget nano vim tmux htop git unzip ca-certificates jq rsync ls
 # Prefer fastfetch, fall back to neofetch on older releases (e.g. Debian 12 / Ubuntu 22.04-24.04)
 INSTALL_FETCH_TOOL="true"
 ENABLE_UNATTENDED="true"
+# Set to "false" to limit unattended-upgrades to security origins only (recommended if using 3rd-party repos)
 UNATTENDED_ALL_ORIGINS="true"
 UNATTENDED_AUTO_REBOOT="true"
+# Set to "false" to skip automatic reboot while user sessions are logged in
 UNATTENDED_REBOOT_WITH_USERS="true"
 
 # Maintenance window reference timezone (Asia/Singapore = UTC+8 with no DST, or "local")
@@ -56,8 +61,11 @@ REBOOT_HHMM="05:30"
 ENABLE_BBR="true"
 # fq_codel | fq
 QDISC_ALGO="fq_codel"
-# Auto-tune rmem/wmem/tcp_rmem/tcp_wmem/nf_conntrack_max based on detected RAM tier
+# Auto-tune TCP buffers, connection sysctls, and RAM-tiered backlogs/conntrack
 ENABLE_TCP_BUFFER_TUNING="true"
+# Opt-in PAM open-file limits (/etc/security/limits.d/99-vps-nofile.conf); leaves systemd defaults intact
+ENABLE_NOFILE_TUNING="false"
+NOFILE_LIMIT="65535"
 
 # Target total disk swap size (e.g. 2G, 2048M, or 0 to skip; skipped in containers)
 SWAP_SIZE="2G"
@@ -84,5 +92,5 @@ ENABLE_NTP="true"
 # --- Localization ---
 # Empty = prompt interactively (or "en" in --non-interactive). Built-in: "en", CDN/local: "zh-cn"
 UI_LANG=""
-# Base URL or local directory hosting <lang>.lang packs (e.g. https://example.com/lang/)
+# HTTPS base URL or local directory hosting <lang>.lang packs (e.g. https://example.com/lang/; plain http:// is disallowed)
 LANG_BASE_URL="https://vps-bootstrap.pages.dev/lang/"
